@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 // The palette's matcher has no DOM access, so it runs here in Node: the repo
 // has no JS unit runner (see composer-tokens.spec.ts).
-import { score, rank, tokenScore, EXACT, PREFIX, BOUNDARY, SUBSTRING, SUBSEQUENCE } from "../../assets/js/command_palette/match.js";
+import { score, rank, tokenScore, commandPhrase, EXACT, PREFIX, BOUNDARY, SUBSTRING, SUBSEQUENCE } from "../../assets/js/command_palette/match.js";
 import { commands } from "../../assets/js/command_palette/commands.js";
 
 const channel = (id: string, name: string, repo: string, extra: Record<string, unknown> = {}) => ({
@@ -61,6 +61,34 @@ test.describe("command palette matcher", () => {
     expect(rank(busy, "pay", { context: { repo_id: "other" } })[0].item.name).toBe("pay-b");
   });
 
+  test("a command's phrase, past its \"Channel: \" prefix, outranks a match on an agent's role", () => {
+    expect(commandPhrase("Channel: check in")).toBe("check in");
+    expect(commandPhrase("New channel")).toBeNull();
+
+    const command = (label: string) => ({ key: `cmd:${label}`, fields: [label], phrase: commandPhrase(label), name: label });
+    const agent = (id: string, name: string, role: string) => ({ key: `agent:${id}`, fields: [name, role, "Engineering"], name });
+    const checkIn = command("Channel: check in");
+    const roleMatch = agent("1", "dmowner-x1", "Checks in on Claude Code");
+
+    // the role scores a prefix and a word start (1,400); the phrase counts as exact (2,000)
+    expect(rank([roleMatch, checkIn], "check in").map(r => r.item.name)).toEqual(["Channel: check in", "dmowner-x1"]);
+    // even when the agent was visited last
+    expect(rank([roleMatch, checkIn], "check in", { recents: ["agent:1"] })[0].item.name).toBe("Channel: check in");
+    // two words inside a longer phrase count too
+    const showHide = command("Channel: show or hide the details");
+    expect(rank([agent("3", "dmowner-x3", "Shows or hides panels"), showHide], "show or")[0].item.name).toBe(showHide.name);
+    expect(rank([showHide], "show or")[0].score).toBe(2 * EXACT);
+    // the words out of order, or part of one, get no boost
+    expect(rank([roleMatch, checkIn], "in check")[0].item.name).toBe("dmowner-x1");
+    expect(rank([roleMatch, checkIn], "chec in")[0].item.name).toBe("dmowner-x1");
+    // one word gets no boost: the channel or agent being typed stays first
+    expect(rank([checkIn, channel("4", "infra", "r")], "in", { context: { repo_id: "r" } })[0].item.name).toBe("infra");
+    expect(rank([roleMatch, checkIn], "check")[0].item.name).toBe("dmowner-x1");
+    expect(rank([checkIn], "check")[0].score).toBe(BOUNDARY);
+    // a label with no prefix has no phrase, so nothing changes for it
+    expect(rank([command("New channel")], "channel")[0].score).toBe(BOUNDARY);
+  });
+
   test("an empty query keeps every item, recents first, then in order", () => {
     const items = [channel("1", "a", "r"), channel("2", "b", "r"), channel("3", "c", "r")];
     expect(rank(items, "").map(r => r.item.name)).toEqual(["a", "b", "c"]);
@@ -90,10 +118,11 @@ test.describe("command palette matcher", () => {
     expect(ids({ paused: true })).toContain("resume-engines");
 
     const inChannel = ids({ path: "/channels/ch_1", channel: { id: "ch_1", kind: "channel", archived: false } });
-    expect(inChannel).toEqual(expect.arrayContaining(["stop-all", "members", "brief", "library"]));
+    expect(inChannel).toEqual(expect.arrayContaining(["stop-all", "members", "brief", "library", "check-in"]));
 
     const inDm = ids({ path: "/channels/ch_2", channel: { id: "ch_2", kind: "dm", archived: false } });
     expect(inDm).toContain("stop-all");
+    expect(inDm).toContain("check-in");
     expect(inDm).not.toContain("members");
 
     // the desktop notifications switch: the wording follows this browser's state
@@ -106,6 +135,7 @@ test.describe("command palette matcher", () => {
 
     const archived = ids({ path: "/channels/ch_3", channel: { id: "ch_3", kind: "channel", archived: true } });
     expect(archived).not.toContain("stop-all");
+    expect(archived).not.toContain("check-in");
     expect(archived).toContain("changes");
 
     // the open channel's place in the sidebar: archive it, or move it to one of its project's sections

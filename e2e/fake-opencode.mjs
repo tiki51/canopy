@@ -13,6 +13,9 @@ const PORT = Number(process.env.FAKE_OPENCODE_PORT || 4396);
 // Pause between the steps of a turn; raise it (FAKE_TURN_DELAY_MS=2500) to
 // keep an agent visibly "working" long enough for a screenshot.
 const TURN_DELAY = Number(process.env.FAKE_TURN_DELAY_MS || 50);
+// How long a check-in turn thinks before posting: long enough to see the
+// Check in spinner and press again while it spins.
+const CHECK_IN_DELAY = Number(process.env.FAKE_CHECK_IN_DELAY_MS || 2500);
 const streams = new Set(); // SSE clients on GET /event
 const sessions = new Map(); // id -> {parentID, title, lastSystem, lastText}
 const pendingPermissions = new Map(); // per_id -> resume fn
@@ -276,6 +279,15 @@ Ready for a PR once Priya is happy.`;
 
 const QUEUE_CHECK =
   "**09:00 check:** the failed-charge queue is at 63, above the threshold of 50. 58 of them are `card_declined` for a single merchant, each on a different invoice, so these are genuine declines rather than duplicate retries; the claim fix is holding. Worth a word with support about that merchant.";
+
+// a check-in turn's post, in the shape Prompts.check_in asks for
+const CHECK_IN_STATUS = `**Check-in: this channel's work**
+On track.
+- **Done:** read the latest messages.
+- **Moving:** nothing else in flight.
+- **Waiting on you:** nothing.
+
+**Did now:** Nothing needed.`;
 
 const story = new Map(); // sessionID -> {mode: "plan" | "build", phase}
 
@@ -552,6 +564,13 @@ async function runTurn(sessionID, text, cwd) {
     await mcpCall("react", { canopy_session_id: sessionID, message: id, emoji: "check" });
     await mcpCall("pass", { canopy_session_id: sessionID, reason: "acknowledged with a reaction" });
     return finishTurn(sessionID, messageID, part, "Reacted instead of replying.", 0.0002);
+  }
+
+  // Check in (e2e/tests/check-in.spec.ts): the owner posts the canned status.
+  if (/The user pressed Check in\./.test(text)) {
+    await sleep(CHECK_IN_DELAY);
+    await mcpCall("message_send", { canopy_session_id: sessionID, text: CHECK_IN_STATUS });
+    return finishTurn(sessionID, messageID, part, "Posted the check-in.", 0.0006);
   }
 
   // Site story: @researcher traces every caller of enqueue_charge and reports

@@ -64,7 +64,27 @@ export async function openDetails(page: Page) {
 }
 
 // Header controls HeaderFit may hide for lack of room, and their twin in Details.
-const IN_DETAILS: Record<string, string> = { "open-changes": "details-changes", "edit-budget": "edit-budget-row" };
+const IN_DETAILS: Record<string, string> = { "edit-budget": "edit-budget-row", "check-in": "details-check-in" };
+
+/**
+ * Opens the Changes modal from ⌘K, so the page behind it keeps its layout
+ * (opening it from Details would narrow the channel in every shot).
+ */
+export async function openChanges(page: Page) {
+  await runCommand(page, "show changes");
+  await expect(page.locator("#changes-modal")).toBeVisible();
+}
+
+/** Runs a ⌘K command by typing its label and pressing Enter on the match. */
+export async function runCommand(page: Page, query: string) {
+  await expect(page.locator("[data-phx-main].phx-connected")).toBeAttached();
+  await page.keyboard.press("ControlOrMeta+k");
+  await expect(page.locator("#cmdk-dialog")).toBeVisible();
+  await page.keyboard.type(query);
+  await expect(page.locator('#cmdk-list [role=option][aria-selected="true"]')).toContainText(query);
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#cmdk-dialog")).toBeHidden();
+}
 
 /**
  * Clicks a channel control (`edit-task`, `toggle-activity`, `lock-chip-tests`, …):

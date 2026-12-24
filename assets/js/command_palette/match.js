@@ -9,6 +9,11 @@
 // match almost anything. An item's score is the sum over its tokens, plus
 // bonuses: recently visited (up to +300), in the current repository +40, cards
 // waiting +60, mentions +40; archived -250 and the channel you are in -100.
+// A command whose label after its "Channel: " style prefix holds a query of
+// two words or more as words (its `phrase`) scores as if every token matched
+// exactly, so "check in" finds "Channel: check in" before an agent whose role
+// merely starts "Checks in…". One word gets no boost: "in" or "task" would
+// otherwise lift Commands above the channel or agent being typed.
 
 export const EXACT = 1000
 export const PREFIX = 800
@@ -21,6 +26,13 @@ const BOUNDARY_CHARS = "-_/. @#"
 
 export function tokens(query) {
   return String(query || "").toLowerCase().split(/\s+/).filter(Boolean)
+}
+
+// What a command's label says after its "Channel: " style prefix, for the
+// phrase match; null for a label with no such prefix.
+export function commandPhrase(label) {
+  const m = /^[^:]+:\s+(.+)$/.exec(String(label || ""))
+  return m ? m[1] : null
 }
 
 // The best score of one (lower-case) token against one field, or null;
@@ -80,6 +92,7 @@ export function score(query, fields) {
 // ties keep the items' order.
 export function rank(items, query, {recents = [], badges = {}, context = {}} = {}) {
   const list = tokens(query)
+  const typed = list.length > 1 ? ` ${list.join(" ")} ` : null
   const recency = new Map()
   recents.slice(0, RECENT_MAX).forEach((key, i) => {
     if (!recency.has(key)) recency.set(key, i)
@@ -87,8 +100,9 @@ export function rank(items, query, {recents = [], badges = {}, context = {}} = {
 
   const out = []
   items.forEach((item, order) => {
-    const base = score(list, item.fields || [])
+    let base = score(list, item.fields || [])
     if (base === null) return
+    if (typed && item.phrase && ` ${item.phrase.toLowerCase()} `.includes(typed)) base = Math.max(base, EXACT * list.length)
     out.push({item, score: base + bonus(item, recency, badges, context), order})
   })
   out.sort((a, b) => b.score - a.score || a.order - b.order)

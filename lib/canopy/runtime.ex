@@ -633,6 +633,60 @@ defmodule Canopy.Runtime do
     ChannelServer.continue(pid)
   end
 
+  @doc """
+  The user pressed Check in: the channel's owner (a DM's agent) posts where
+  things stand and unsticks what is stuck, from a snapshot Canopy builds
+  when its prompt goes out.
+
+    * `{:ok, :started}`: accepted, and waiting behind nothing. Should the
+      engine then fail to start it, no `{:check_in, true}` follows and the
+      channel gets the error line.
+    * `{:ok, {:queued, :owner | :channel}}`: it waits behind the owner's
+      turn, or behind another agent's (one turn at a time).
+    * `{:ok, :lifted_hold}`: a Stop all or a chatter pause was lifted, as a
+      reply lifts it (its held wakes are dropped, and the snapshot lists them).
+    * `{:ok, :already_pending}`: one is already on its way; nothing changes.
+    * `{:error, :limit_reached | :archived | :no_owner | :engine_paused |
+      :resetting}`, and `{:error, :busy}` when the channel's server did not
+      answer in time.
+
+  A press that is accepted records a `check_in_requested` line. Whether one
+  is pending is broadcast as `{:check_in, boolean}` on the channel's topic.
+  """
+  def check_in(channel_id) do
+    channel = Channels.get!(channel_id)
+
+    cond do
+      Channels.archived?(channel) ->
+        {:error, :archived}
+
+      channel.kind == "pa" ->
+        {:error, :no_owner}
+
+      true ->
+        case ensure_channel(channel_id) do
+          {:ok, pid} -> ChannelServer.check_in(pid)
+          {:error, :resetting} -> {:error, :resetting}
+        end
+    end
+  catch
+    :exit, _ -> {:error, :busy}
+  end
+
+  @doc """
+  Whether a check-in is waiting, in line, or running in the channel, for a
+  view that is mounting. False when the channel's process is not running;
+  it never starts one.
+  """
+  def check_in_pending?(channel_id) do
+    case Supervisor.whereis(channel_id) do
+      nil -> false
+      pid -> ChannelServer.check_in_pending?(pid)
+    end
+  catch
+    :exit, _ -> false
+  end
+
   def status(channel_id) do
     case Supervisor.whereis(channel_id) do
       nil -> %{}

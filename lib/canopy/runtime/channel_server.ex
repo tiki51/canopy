@@ -216,7 +216,11 @@ defmodule Canopy.Runtime.ChannelServer do
     assistant_id: nil,
     pa_scopes: MapSet.new(),
     pa_escalations: 0,
-    pa_held_escalation?: false
+    pa_held_escalation?: false,
+    # whether a check-in (the user pressed Check in) is waiting, in line,
+    # or running, as last broadcast; derived from the state by every
+    # callback (see synced/1)
+    check_in_pending?: false
   ]
 
   defstruct @fields
@@ -327,6 +331,18 @@ defmodule Canopy.Runtime.ChannelServer do
     do: GenServer.call(server, {:escalate, engine_session_id, reason})
 
   def continue(server), do: GenServer.call(server, :continue)
+
+  @doc """
+  The user pressed Check in: the channel's owner is asked where things stand
+  (see `Canopy.Runtime.check_in/1` for the replies). The reply comes before
+  any engine work: the wake goes out from `handle_continue/2`, so
+  `{:check_in, true}` follows the reply, and a session or prompt that then
+  fails sends nothing and leaves its error line.
+  """
+  def check_in(server), do: GenServer.call(server, :check_in)
+
+  @doc "Whether a check-in is waiting, in line, or running."
+  def check_in_pending?(server), do: GenServer.call(server, :check_in_pending?)
 
   @doc "`%{agent_id => thread_id}` for every turn in flight that works for a thread."
   def turn_threads(server), do: GenServer.call(server, :turn_threads)
@@ -456,9 +472,125 @@ defmodule Canopy.Runtime.ChannelServer do
     end
   end
 
+  # The choke point. Every callback goes through one of these four: the
+  # state is upgraded first (`@field_count`), and whether a check-in is
+  # pending is derived from what the clause returned, and broadcast when it
+  # changed. So no path that starts, queues, ends, or drops a check-in (a
+  # turn's end, a reconcile, a repository switch, a lock grant, Stop all)
+  # can leave the button's spinner wrong. A new message gets a
+  # `do_call`/`do_cast`/`do_info`/`do_continue` clause; a `handle_*` clause
+  # of its own would skip the sync.
   @impl true
-  def handle_call(msg, from, %__MODULE__{} = state) when map_size(state) != @field_count,
-    do: handle_call(msg, from, upgrade(state))
+  def handle_call(msg, from, state), do: msg |> do_call(from, current(state)) |> synced()
+
+  @impl true
+  def handle_cast(msg, state), do: msg |> do_cast(current(state)) |> synced()
+
+  @impl true
+  def handle_info(msg, state), do: msg |> do_info(current(state)) |> synced()
+
+  @impl true
+  def handle_continue(msg, state), do: msg |> do_continue(current(state)) |> synced()
+
+  defp current(%__MODULE__{} = state) when map_size(state) != @field_count, do: upgrade(state)
+  defp current(state), do: state
+
+  @doc false
+  # every return shape a callback here uses; `{:stop, …}` goes to terminate/2
+  def synced({:reply, reply, state}), do: {:reply, reply, sync_check_in(state)}
+  def synced({:reply, reply, state, extra}), do: {:reply, reply, sync_check_in(state), extra}
+  def synced({:noreply, state}), do: {:noreply, sync_check_in(state)}
+  def synced({:noreply, state, extra}), do: {:noreply, sync_check_in(state), extra}
+  def synced(other), do: other
+
+  defp sync_check_in(state) do
+    case check_in_now?(state) do
+      same when same == state.check_in_pending? ->
+        state
+
+      pending? ->
+        broadcast(state, {:check_in, pending?})
+        %{state | check_in_pending?: pending?}
+    end
+  end
+
+  # Derived, never set by hand: a check-in waiting in line, queued on a
+  # session, held (never, but kept for safety), or running as a turn.
+  defp check_in_now?(state) do
+    Enum.any?(state.waiting, fn {_target, wake} -> check_in_wake?(wake) end) or
+      Enum.any?(state.queues, fn {_sid, queue} -> Enum.any?(queue, &check_in_wake?/1) end) or
+      Enum.any?(state.paused || [], fn {_target, wake} -> check_in_wake?(wake) end) or
+      Enum.any?(state.turns, fn {_sid, turn} -> Map.get(turn, :check_in?, false) end)
+  end
+
+  defp check_in_wake?(wake), do: is_map(wake) and Map.has_key?(wake, :check_in)
+
+  # The user pressed Check in. Only what is cheap is decided here, so the
+  # reply is quick and honest: an owner, nothing pending yet, the spend limit,
+  # the owner's engine able to run it. The hold (Stop all, a chatter pause) is
+  # lifted as a reply lifts it, and the line is recorded; the wake itself
+  # (session, snapshot, prompt) goes out from handle_continue/2, before this
+  # server reads another message, so the outcome told here still holds.
+  defp do_call(:check_in, _from, state) do
+    channel = Channels.get!(state.channel.id)
+    owner = channel.owner_agent_id && Agents.get(channel.owner_agent_id)
+    target = owner && {:root, owner.id}
+
+    cond do
+      # an owner taken out of the members is not woken here
+      is_nil(owner) or not owner.active or not Channels.member?(channel, owner) ->
+        {:reply, {:error, :no_owner}, state}
+
+      state.check_in_pending? or check_in_now?(state) ->
+        {:reply, {:ok, :already_pending}, state}
+
+      over_spend_limit?(state) ->
+        {:reply, {:error, :limit_reached}, state}
+
+      match?({:wait, _}, engine_route(target)) ->
+        {:reply, {:error, :engine_paused}, state}
+
+      true ->
+        held = if is_list(state.paused), do: state.paused
+        state = resume(state)
+        behind = check_in_behind(state, target)
+
+        outcome =
+          cond do
+            held -> :lifted_hold
+            behind -> {:queued, behind}
+            true -> :started
+          end
+
+        {:ok, event} =
+          Timeline.record(%{
+            channel_id: state.channel.id,
+            agent_id: owner.id,
+            event_type: "check_in_requested",
+            ref_id: state.channel.id,
+            payload: %{
+              "by" => "user",
+              "outcome" => outcome |> check_in_outcome() |> Atom.to_string(),
+              "behind" => if(match?({:queued, _}, outcome), do: Atom.to_string(behind))
+            }
+          })
+
+        wake = %{
+          text: "",
+          trigger: "check_in",
+          user_requested?: true,
+          check_in: %{
+            event_id: event.id,
+            since: Canopy.CheckIn.previous_at(state.channel.id, event.id),
+            held: held_summary(held || [])
+          }
+        }
+
+        {:reply, {:ok, outcome}, state, {:continue, {:check_in, target, wake}}}
+    end
+  end
+
+  defp do_call(:check_in_pending?, _from, state), do: {:reply, state.check_in_pending?, state}
 
   # The engine is always told, even for a detached card. `:ok` means the
   # waiting tool call took the answer (a detached card can still be held by
@@ -469,7 +601,7 @@ defmodule Canopy.Runtime.ChannelServer do
   # agent; dismissing still works.
   # Allow globally is checked first, so the engine is never told yes for a
   # card that cannot then resolve.
-  def handle_call({:respond_permission, request_id, reply}, _from, state) do
+  defp do_call({:respond_permission, request_id, reply}, _from, state) do
     if reply != :reject and archived?(state) do
       {:reply, {:error, :archived}, state}
     else
@@ -483,7 +615,7 @@ defmodule Canopy.Runtime.ChannelServer do
     end
   end
 
-  def handle_call({:respond_question, request_id, outcome, by}, _from, state) do
+  defp do_call({:respond_question, request_id, outcome, by}, _from, state) do
     if outcome != :rejected and archived?(state) do
       {:reply, {:error, :archived}, state}
     else
@@ -514,7 +646,7 @@ defmodule Canopy.Runtime.ChannelServer do
   # Drops the agent's root session in this channel so its next wake starts a
   # fresh engine session: the cure for a poisoned or bloated context.
   # Both roots go: the primary and a fallback one.
-  def handle_call({:reset_session, agent_id, by}, _from, state) do
+  defp do_call({:reset_session, agent_id, by}, _from, state) do
     roots =
       [Map.get(state.sessions, agent_id) | AgentSessions.list_roots(state.channel.id, agent_id)]
       |> Enum.reject(&is_nil/1)
@@ -535,7 +667,7 @@ defmodule Canopy.Runtime.ChannelServer do
     end
   end
 
-  def handle_call({:abort, agent_id}, _from, state) do
+  defp do_call({:abort, agent_id}, _from, state) do
     case Map.get(state.sessions, agent_id) do
       nil ->
         {:reply, {:error, :no_session}, state}
@@ -556,7 +688,7 @@ defmodule Canopy.Runtime.ChannelServer do
     end
   end
 
-  def handle_call(:shutdown, _from, state) do
+  defp do_call(:shutdown, _from, state) do
     state =
       Enum.reduce(state.turns, state, fn {sid, turn}, acc ->
         {mod, es, acc} = engine_of(acc, turn.session)
@@ -582,7 +714,7 @@ defmodule Canopy.Runtime.ChannelServer do
   # chatter budget, deferred until a poster's turn ends) is dropped first, so
   # closing the turns starts nothing. The channel then holds wakes like a
   # chatter pause: the user's next message or Continue lifts it.
-  def handle_call(:stop_all, _from, state) do
+  defp do_call(:stop_all, _from, state) do
     # messages steered into the turns are dropped with them: with the channel
     # stopped, finishing those turns sends nothing again
     dropped =
@@ -634,12 +766,12 @@ defmodule Canopy.Runtime.ChannelServer do
     {:reply, {:ok, %{aborted: aborted, dropped: dropped}}, state}
   end
 
-  def handle_call(:stopped?, _from, state), do: {:reply, state.stopped? == true, state}
+  defp do_call(:stopped?, _from, state), do: {:reply, state.stopped? == true, state}
 
   # The turn is aborted rather than stopped: when the engine reports the end,
   # it closes as interrupted and every message steered into it goes out
   # again, at once, as the agent's next turn.
-  def handle_call({:interrupt_now, agent_id}, _from, state) do
+  defp do_call({:interrupt_now, agent_id}, _from, state) do
     with %{} = session <- Map.get(state.sessions, agent_id),
          %{steers: [_ | _]} = turn <- Map.get(state.turns, session.engine_session_id),
          false <- Map.get(turn, :interrupted?, false) or Map.get(turn, :stopped?, false) do
@@ -660,7 +792,7 @@ defmodule Canopy.Runtime.ChannelServer do
     end
   end
 
-  def handle_call(:steers, _from, state) do
+  defp do_call(:steers, _from, state) do
     steers =
       for {_sid, %{steers: [_ | _]} = turn} <- state.turns,
           into: %{},
@@ -669,10 +801,10 @@ defmodule Canopy.Runtime.ChannelServer do
     {:reply, steers, state}
   end
 
-  def handle_call({:telemetry, agent_id}, _from, state),
+  defp do_call({:telemetry, agent_id}, _from, state),
     do: {:reply, Map.get(state.telemetry, agent_id) || Activity.new(), state}
 
-  def handle_call(:status, _from, state) do
+  defp do_call(:status, _from, state) do
     # An agent with a turn in flight is busy, even with a wake waiting in line
     # for it; one blocked on a card is shown as waiting on the user.
     idle = Map.new(state.sessions, fn {agent_id, _session} -> {agent_id, :idle} end)
@@ -687,14 +819,14 @@ defmodule Canopy.Runtime.ChannelServer do
     {:reply, idle |> Map.merge(queued) |> Map.merge(busy) |> Map.merge(awaiting), state}
   end
 
-  def handle_call(:paused?, _from, state), do: {:reply, is_list(state.paused), state}
+  defp do_call(:paused?, _from, state), do: {:reply, is_list(state.paused), state}
 
-  def handle_call(:chatter_spent?, _from, state) do
+  defp do_call(:chatter_spent?, _from, state) do
     limit = chatter_limit()
     {:reply, is_list(state.paused) or (is_integer(limit) and state.chatter >= limit), state}
   end
 
-  def handle_call(:turn_threads, _from, state) do
+  defp do_call(:turn_threads, _from, state) do
     threads =
       for {_sid, %{thread_id: thread_id} = turn} <- state.turns,
           is_binary(thread_id),
@@ -704,7 +836,7 @@ defmodule Canopy.Runtime.ChannelServer do
     {:reply, threads, state}
   end
 
-  def handle_call({:turn_info, session_id}, _from, state) do
+  defp do_call({:turn_info, session_id}, _from, state) do
     info =
       Enum.find_value(state.turns, fn {_sid, turn} ->
         if turn.session.id == session_id,
@@ -719,7 +851,7 @@ defmodule Canopy.Runtime.ChannelServer do
     {:reply, info, state}
   end
 
-  def handle_call({:turn_ref, session_id}, _from, state) do
+  defp do_call({:turn_ref, session_id}, _from, state) do
     ref =
       Enum.find_value(state.turns, fn {_sid, turn} ->
         if turn.session.id == session_id, do: Map.get(turn, :ref)
@@ -729,13 +861,13 @@ defmodule Canopy.Runtime.ChannelServer do
   end
 
   # The agent chose not to respond: the turn ends without a reply message.
-  def handle_call({:pass, sid, reason}, _from, state) do
+  defp do_call({:pass, sid, reason}, _from, state) do
     if Map.has_key?(state.turns, sid),
       do: {:reply, :ok, update_turn(state, sid, &%{&1 | passed: reason || ""})},
       else: {:reply, {:error, :no_turn}, state}
   end
 
-  def handle_call({:escalate, sid, reason}, _from, state) do
+  defp do_call({:escalate, sid, reason}, _from, state) do
     case Map.get(state.turns, sid) do
       nil ->
         {:reply, {:error, :no_turn}, state}
@@ -750,7 +882,7 @@ defmodule Canopy.Runtime.ChannelServer do
   end
 
   # The user pressed Continue: the held wakeups run, against a fresh budget.
-  def handle_call(:continue, _from, state) do
+  defp do_call(:continue, _from, state) do
     held = state.paused || []
     state = %{state | chatter: 0, charged: MapSet.new(), paused: nil, stopped?: false}
     broadcast(state, {:chatter, :resumed})
@@ -759,37 +891,66 @@ defmodule Canopy.Runtime.ChannelServer do
      Enum.reduce(held, state, fn {t, text}, acc -> wake_within_budget(acc, t, text) end)}
   end
 
-  # a channel stopped mid-turn (archive, shutdown) leaves no working ring
+  # A check-in's wake, right after its reply (see do_call(:check_in, …)). It
+  # is never held or counted (`user_requested?`); the spend limit or an
+  # engine pause written meanwhile by another process still drops it, with
+  # the usual line.
+  defp do_continue({:check_in, target, wake}, state),
+    do: {:noreply, wake_within_budget(state, target, wake)}
+
+  # What a check-in waits behind, as `wake_or_queue/5` and `prompt/4` will
+  # decide it: the owner's own turn (a fallback's, or one blocked on a card,
+  # included), or the channel's one turn at a time; nil when it starts now.
+  defp check_in_behind(state, {:root, owner_id} = target) do
+    cond do
+      agent_busy?(state, owner_id) -> :owner
+      List.keymember?(state.waiting, target, 0) -> :channel
+      Canopy.Settings.serialize_turns?() and running_turns(state) > 0 -> :channel
+      true -> nil
+    end
+  end
+
+  defp check_in_outcome({:queued, _behind}), do: :queued
+  defp check_in_outcome(outcome), do: outcome
+
+  # The wakes a check-in dropped by lifting a hold, for its snapshot: who,
+  # and what each was (texts are not needed).
+  defp held_summary(held) do
+    for {target, wake} <- held do
+      %{
+        agent_id: target_agent_id(target),
+        trigger: Map.get(wake, :trigger),
+        delegation_ids: delegation_ids(wake)
+      }
+    end
+  end
+
+  # a channel stopped mid-turn (archive, shutdown) leaves no working ring,
+  # and no check-in spinner
   @impl true
-  def terminate(_reason, %__MODULE__{channel: %{id: id}}),
-    do: Canopy.Assistant.Working.put(id, false)
+  def terminate(_reason, %__MODULE__{channel: %{id: id}} = state) do
+    if Map.get(state, :check_in_pending?, false), do: broadcast(state, {:check_in, false})
+    Canopy.Assistant.Working.put(id, false)
+  end
 
   def terminate(_reason, _state), do: :ok
 
-  @impl true
-  def handle_cast(msg, %__MODULE__{} = state) when map_size(state) != @field_count,
-    do: handle_cast(msg, upgrade(state))
-
-  def handle_cast({:wake, target, text}, state),
+  defp do_cast({:wake, target, text}, state),
     do:
       {:noreply,
        wake_within_budget(%{state | chatter: 0, charged: MapSet.new(), paused: nil}, target, text)}
 
-  def handle_cast({:wake_counted, target, wake}, state),
+  defp do_cast({:wake_counted, target, wake}, state),
     do: {:noreply, wake_within_budget(state, target, wake)}
 
   # another channel's card was answered Allow globally
-  def handle_cast({:sweep_grant, grant_id}, state),
+  defp do_cast({:sweep_grant, grant_id}, state),
     do: {:noreply, sweep_channel(state, grant_id)}
 
-  @impl true
-  def handle_info(msg, %__MODULE__{} = state) when map_size(state) != @field_count,
-    do: handle_info(msg, upgrade(state))
-
-  def handle_info({:timeline, %Timeline.Event{event_type: "repository_switched"}}, state),
+  defp do_info({:timeline, %Timeline.Event{event_type: "repository_switched"}}, state),
     do: {:noreply, apply_switch(%{state | pending_switch?: true})}
 
-  def handle_info({:timeline, %Timeline.Event{} = event}, state) do
+  defp do_info({:timeline, %Timeline.Event{} = event}, state) do
     state =
       event
       |> note_agent_post(state)
@@ -838,7 +999,7 @@ defmodule Canopy.Runtime.ChannelServer do
 
   # OpenCode's `file.edited` carries no session id; attribute it to every turn
   # in flight in this channel (almost always exactly one agent is busy).
-  def handle_info({:engine_event, %Event{type: :file_changed, session_id: nil} = event}, state) do
+  defp do_info({:engine_event, %Event{type: :file_changed, session_id: nil} = event}, state) do
     state =
       Enum.reduce(state.turns, state, fn {sid, _turn}, acc ->
         case Map.get(acc.index, sid) do
@@ -850,7 +1011,7 @@ defmodule Canopy.Runtime.ChannelServer do
     {:noreply, state}
   end
 
-  def handle_info({:engine_event, %Event{session_id: sid} = event}, state) do
+  defp do_info({:engine_event, %Event{session_id: sid} = event}, state) do
     case Map.get(state.index, sid) do
       nil -> {:noreply, state}
       who -> {:noreply, handle_execution(event, who, touch_turn(state, sid, event))}
@@ -861,7 +1022,7 @@ defmodule Canopy.Runtime.ChannelServer do
   # first turn; the session was created under a placeholder). Everything keyed
   # by the old id moves to the new one, and the server follows the new topic
   # before the turn broadcasts anything there: the turn waits for the ack.
-  def handle_info({:engine_session_renamed, old, new, ack}, state) do
+  defp do_info({:engine_session_renamed, old, new, ack}, state) do
     state =
       case Map.get(state.index, old) do
         nil -> state
@@ -873,7 +1034,7 @@ defmodule Canopy.Runtime.ChannelServer do
   end
 
   # a card here was answered Allow globally (see sweep_others/1)
-  def handle_info({:sweep_grant, grant_id}, state) do
+  defp do_info({:sweep_grant, grant_id}, state) do
     state = sweep_channel(state, grant_id)
     sweep_elsewhere(state, grant_id)
     {:noreply, state}
@@ -883,25 +1044,25 @@ defmodule Canopy.Runtime.ChannelServer do
   # against the engine's view of session status and pending prompts. The very
   # first connect after start carries nothing to reconcile and races the first
   # prompt, so it is skipped.
-  def handle_info({:engine_stream, :connected, _repository_id}, %{stream_seen?: false} = state),
+  defp do_info({:engine_stream, :connected, _repository_id}, %{stream_seen?: false} = state),
     do: {:noreply, %{state | stream_seen?: true}}
 
   # A reconnect usually means the engine restarted: whatever the adapters
   # memoised about it (an MCP registration) may be gone.
-  def handle_info({:engine_stream, :connected, _repository_id}, state),
+  defp do_info({:engine_stream, :connected, _repository_id}, state),
     do: {:noreply, state |> invalidate_engines(:stream_reconnected) |> reconcile()}
 
   # The MCP token changed: any registration an engine holds is stale.
-  def handle_info({:settings, :mcp_token_rotated}, state),
+  defp do_info({:settings, :mcp_token_rotated}, state),
     do: {:noreply, invalidate_engines(state, :mcp_token_rotated)}
 
   # A default model changed: nothing to do, every turn re-reads its agent and
   # the adapter resolves the default then.
-  def handle_info({:settings, :default_models_changed}, state), do: {:noreply, state}
+  defp do_info({:settings, :default_models_changed}, state), do: {:noreply, state}
 
   # Likewise a light model, or a routing rule paused or resumed: read when the
   # next prompt goes out.
-  def handle_info({:settings, :light_profiles_changed}, state), do: {:noreply, state}
+  defp do_info({:settings, :light_profiles_changed}, state), do: {:noreply, state}
 
   # A turn ends when the engine reports the session idle. If that never arrives —
   # the stream dropped it, or the session died still holding an open tool call —
@@ -910,7 +1071,7 @@ defmodule Canopy.Runtime.ChannelServer do
   # that has gone quiet, or has been stuck retrying a failing model call, gets
   # reconciled against the engine's own view. The same tick then runs the lock
   # lease for this channel's claims, once any turn that was gone is finished.
-  def handle_info(:watchdog, state) do
+  defp do_info(:watchdog, state) do
     schedule_watchdog()
 
     state =
@@ -920,13 +1081,13 @@ defmodule Canopy.Runtime.ChannelServer do
   end
 
   # A lock passed to a waiting session of this channel: wake that session.
-  def handle_info(
-        {:lock_granted, %Locks.Claim{channel_id: id} = claim},
-        %{channel: %{id: id}} = state
-      ),
-      do: {:noreply, wake_grant(state, claim)}
+  defp do_info(
+         {:lock_granted, %Locks.Claim{channel_id: id} = claim},
+         %{channel: %{id: id}} = state
+       ),
+       do: {:noreply, wake_grant(state, claim)}
 
-  def handle_info(:wake_pending_grants, state) do
+  defp do_info(:wake_pending_grants, state) do
     state =
       state.channel.id
       |> Locks.pending_grants_in_channel()
@@ -935,21 +1096,21 @@ defmodule Canopy.Runtime.ChannelServer do
     {:noreply, state}
   end
 
-  def handle_info({:quiet_check, ref}, %{run: %{ref: ref}} = state),
+  defp do_info({:quiet_check, ref}, %{run: %{ref: ref}} = state),
     do: {:noreply, quiet_check(state)}
 
   # A playbook run moved on, or a lock's line changed: a run held open for
   # either may be over now.
-  def handle_info({:playbook_runs, :changed, id}, %{channel: %{id: id}} = state),
+  defp do_info({:playbook_runs, :changed, id}, %{channel: %{id: id}} = state),
     do: {:noreply, schedule_quiet(state)}
 
-  def handle_info({:locks_changed, _repository_id}, state),
+  defp do_info({:locks_changed, _repository_id}, state),
     do: {:noreply, schedule_quiet(state)}
 
   # `{:reactions, _}` from `Canopy.Reactions` ends here on purpose: a reaction
   # never wakes anyone, lifts a pause, or steers a turn. So does a stale
   # `{:quiet_check, _}`: a turn started after it was scheduled.
-  def handle_info(_msg, state), do: {:noreply, state}
+  defp do_info(_msg, state), do: {:noreply, state}
 
   defp stalled_turn?(state) do
     now = System.monotonic_time(:millisecond)
@@ -1188,7 +1349,7 @@ defmodule Canopy.Runtime.ChannelServer do
   defp wake_within_budget(state, target, text, opts \\ [])
 
   defp wake_within_budget(%{paused: held} = state, target, text, opts) when is_list(held) do
-    if charged?(state, text),
+    if charged?(state, text) or user_requested?(text),
       do: wake_unheld(state, target, text, opts),
       else: %{state | paused: put_once(held, target, text)}
   end
@@ -1228,7 +1389,7 @@ defmodule Canopy.Runtime.ChannelServer do
   defp wake_or_queue(state, target, text, limit, opts \\ []) do
     cond do
       is_integer(limit) and state.chatter >= limit and not counted?(text) and
-          not charged?(state, text) ->
+        not charged?(state, text) and not user_requested?(text) ->
         pause(state, limit, [{target, text}])
 
       # Already in line (a delegation waiting for its delegate, then a message
@@ -1255,6 +1416,9 @@ defmodule Canopy.Runtime.ChannelServer do
   # as a whole is one turn (its wakes share a `:charge` key from the router).
   defp charge(state, text) do
     cond do
+      user_requested?(text) ->
+        state
+
       counted?(text) ->
         state
 
@@ -1268,6 +1432,11 @@ defmodule Canopy.Runtime.ChannelServer do
         %{state | chatter: state.chatter + 1}
     end
   end
+
+  # What the user asked for in person (a check-in, and any wake merged into
+  # it): never held, never counted, never pauses the channel. On the wake, so
+  # the resets of `charged` (a reply, Continue, a reset wake) cannot clear it.
+  defp user_requested?(wake), do: Map.get(wake, :user_requested?, false) == true
 
   # A team mention already paid for: its other wakes neither count nor pause.
   defp charged?(state, text) do
@@ -1559,11 +1728,30 @@ defmodule Canopy.Runtime.ChannelServer do
     |> Map.put(:sources, sources)
     |> Map.put(:thread_id, thread_id)
     |> scope_merged(thread_id, sources)
+    |> put_check_in(old, new)
+  end
+
+  # A check-in merged with another wake: the merged turn is the check-in (its
+  # snapshot goes out with it), and like it, the user asked for it.
+  defp put_check_in(merged, old, new) do
+    merged = Map.delete(merged, :check_in)
+
+    merged =
+      case Map.get(old, :check_in) || Map.get(new, :check_in) do
+        nil -> merged
+        check_in -> Map.put(merged, :check_in, check_in)
+      end
+
+    if user_requested?(old) or user_requested?(new),
+      do: Map.put(merged, :user_requested?, true),
+      else: Map.delete(merged, :user_requested?)
   end
 
   # a decision wake carries its ask in its text, so none is lost in a merge
   defp keeps_text?(wake),
-    do: Map.get(wake, :trigger) in ["assistant" | @automation_triggers] or escalation?(wake)
+    do:
+      Map.get(wake, :trigger) in ["assistant", "check_in" | @automation_triggers] or
+        escalation?(wake)
 
   defp pa_refs(wake), do: Map.get(wake, :pa_refs, [])
   defp pa_reply?(wake), do: Map.get(wake, :pa_reply, false) == true
@@ -2322,7 +2510,7 @@ defmodule Canopy.Runtime.ChannelServer do
 
     prompt = %{
       text:
-        text <>
+        check_in_text(state, wake, text) <>
           locks <>
           pending_delegations(state, agent_id, ids) <>
           playbook_note(state, agent_id) <> brief_note <> light_note(profile),
@@ -2404,6 +2592,37 @@ defmodule Canopy.Runtime.ChannelServer do
         note_waiting(state, agent_id, entry, {:paused, label})
     end
   end
+
+  # A check-in's snapshot is built as its prompt goes out, not at the press:
+  # one that waited behind a turn sees what that turn did. A wake merged into
+  # it (the user's message) follows the snapshot. A snapshot that fails to
+  # build does not keep the check-in from going out.
+  defp check_in_text(state, %{check_in: check_in}, text) do
+    now = System.monotonic_time(:millisecond)
+    working = for {_sid, t} <- state.turns, do: {t.agent_id, div(now - t.started_at, 1000)}
+
+    snapshot =
+      try do
+        state.channel.id
+        |> Canopy.CheckIn.Snapshot.build(
+          since: check_in.since,
+          working: working,
+          held: Map.get(check_in, :held, [])
+        )
+        |> Prompts.check_in()
+      rescue
+        e ->
+          Logger.error("check-in snapshot failed: #{Exception.message(e)}")
+          Prompts.check_in_unavailable()
+      end
+
+    case String.trim_leading(text) do
+      "" -> snapshot
+      rest -> snapshot <> "\n" <> rest
+    end
+  end
+
+  defp check_in_text(_state, _wake, text), do: text
 
   # Model routing: the profile the wake runs on. An agent with routing off
   # (the default) runs every wake on main, without a look at anything else.
@@ -2547,8 +2766,9 @@ defmodule Canopy.Runtime.ChannelServer do
     ref = Canopy.ID.generate("turn")
     :ok = Locks.stamp_turn(session.id, lock_claim_ids, ref)
     # a coordinator at work is playbook activity; the turn a stall nudge
-    # starts is not, or every nudge would clear itself
-    if trigger != "playbook_nudge",
+    # starts is not, or every nudge would clear itself, and neither is a
+    # check-in (a status that only says "moving" must not hide a stall)
+    if trigger not in ["playbook_nudge", "check_in"],
       do: Canopy.Playbooks.Runs.note_coordinator_turn(state.channel.id, agent_id)
 
     {:ok, _} = AgentSessions.set_status(session, "busy")
@@ -2638,6 +2858,8 @@ defmodule Canopy.Runtime.ChannelServer do
       pa_refs: wake && Map.get(wake, :pa_refs),
       pa_reply?: wake != nil and Map.get(wake, :pa_reply, false) == true,
       fallback?: wake != nil and Map.get(wake, :fallback, false) == true,
+      # the turn a check-in started (or was merged into): pending until it ends
+      check_in?: is_map(wake) and Map.has_key?(wake, :check_in),
       model_switch?:
         match?(
           %{profile: p} when p != profile,

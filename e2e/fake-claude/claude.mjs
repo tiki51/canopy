@@ -27,6 +27,7 @@
 //   FAKE_CLAUDE_VERSION  what --version prints and system/init reports
 //   FAKE_CLAUDE_PROMPT_LOG  a file to append every turn's prompt to (debugging a story)
 //   FAKE_RESETS_IN_S     how far ahead a `[limit]` prompt's usage limit resets (default 7200)
+//   FAKE_CHECK_IN_DELAY_MS  how long a check-in turn thinks before posting (default 2500)
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
@@ -46,6 +47,8 @@ if (argv[0] === "auth") {
 }
 
 const TURN_DELAY = Number(process.env.FAKE_TURN_DELAY_MS || 50);
+// long enough to see the Check in spinner and press again while it spins
+const CHECK_IN_DELAY = Number(process.env.FAKE_CHECK_IN_DELAY_MS || 2500);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---- command line ------------------------------------------------------------
@@ -394,6 +397,15 @@ const APPROVAL = `Reviewed the diff. Approving with two small notes, neither blo
 2. The new test holds a real gateway stub; a fake gateway with a latch would be faster and deterministic.
 
 Ready for a PR once Priya is happy.`;
+
+// a check-in turn's post, in the shape Prompts.check_in asks for
+const CHECK_IN_STATUS = `**Check-in: this channel's work**
+On track.
+- **Done:** read the latest messages.
+- **Moving:** nothing else in flight.
+- **Waiting on you:** nothing.
+
+**Did now:** Nothing needed.`;
 
 // Turn 1: read the code, post the root cause, delegate the caller list.
 async function rootCause(body, state) {
@@ -1057,6 +1069,12 @@ async function turn(prompt) {
   if (isPA) return paTurn(prompt, body);
 
   let m;
+  // Check in: the owner posts the canned status
+  if (/The user pressed Check in\./.test(prompt)) {
+    await sleep(CHECK_IN_DELAY);
+    await canopy("message_send", { text: CHECK_IN_STATUS });
+    return finish("Posted the check-in.");
+  }
   if ((m = prompt.match(/Handoff ID: (ho_\S+)/))) return review(m[1]);
   if (/accepted your handoff/.test(prompt)) {
     await canopy("pass", {});

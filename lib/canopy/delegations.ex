@@ -117,6 +117,16 @@ defmodule Canopy.Delegations do
     )
   end
 
+  @doc "A channel's delegations that are still requested or working, oldest first, with the step each was made for."
+  def open_for_channel(channel_id) do
+    Repo.all(
+      from d in Delegation,
+        where: d.channel_id == ^channel_id and d.status in ^@pending,
+        order_by: [asc: d.id],
+        preload: ^[:playbook_step | @preloads]
+    )
+  end
+
   @doc """
   Delegations in a channel whose id is `ref`, or starts with it when `ref` is
   at least the short form agents cite (`dl_` plus eight characters).

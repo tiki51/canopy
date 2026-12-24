@@ -3,8 +3,10 @@
 // long lock or playbook chip. It sets data-fit on the header to the first
 // level, least collapsed first, at which the row fits; the "Channel header"
 // rules in app.css act on the tokens. The topic goes first, then labels
-// shorten, then the spend and Changes buttons go (Details has both), and Stop
-// drops its label. From then on the channel name may truncate to NAME_MIN;
+// shorten, then the spend button goes (Details has it), and Stop drops its
+// label. Check in only loses its label, and hides only as the very last
+// level (Details, which squeezes the row, has its twin in the Owner row).
+// From then on the channel name may truncate to NAME_MIN;
 // on a phone, or beside Details on a small laptop, the lock chips keep only
 // their icon and the agents button only its waiting count (it goes when
 // nobody waits: Details has the agents). Past the last level, the name
@@ -12,14 +14,14 @@
 const STEPS = [
   "pa-chip",      // the "PA: All" warning chip hides (Details has the setting)
   "topic",        // the topic hides
-  "rest-icons",   // Changes and Details drop their labels
+  "rest-icons",   // Check in and Details drop their labels
   "agents-short", // "4 agents" hides; "1 waiting on you" becomes "1 waiting"
   "chip-detail",  // lock chips drop "@frontend · 3m"; the playbook chip shows its icon only
   "spend",        // the $ button hides
-  "changes",      // Changes hides
   "stop-icon",    // Stop drops its label; the name may truncate from here
   "chip-label",   // lock chips show their icon only; the divider goes
   "agents-count", // the agents button keeps only "1 waiting", or goes
+  "check-in",     // last resort, when nothing else is left to fold: Check in hides (Details and ⌘K have it)
 ]
 const LEVELS = STEPS.map((_, i) => STEPS.slice(0, i).join(" ")).concat([STEPS.join(" ")])
 

@@ -362,7 +362,7 @@
 
 /* Channel header (CanopyWeb.ChannelLive): the HeaderFit hook
    (assets/js/hooks/header_fit.js) sets data-fit to the collapse steps the
-   header needs at its width. Changes and Details carry data-hdr="rest", Stop
+   header needs at its width. Check in and Details carry data-hdr="rest", Stop
    data-hdr="stop"; data-hdr-label is a label that can go, data-hdr-detail a
    chip's detail, and data-hdr-short the agents button's short wording. */
 #channel-header [data-hdr-short] { display: none; }
@@ -372,12 +372,12 @@
 #channel-header[data-fit~="agents-short"] #agents-button [data-hdr-label],
 #channel-header[data-fit~="chip-detail"] [data-hdr-detail],
 #channel-header[data-fit~="spend"] #edit-budget,
-#channel-header[data-fit~="changes"] #open-changes,
 #channel-header[data-fit~="stop-icon"] [data-hdr="stop"] [data-hdr-label],
 #channel-header[data-fit~="chip-label"] [data-hdr-chip-label],
 #channel-header[data-fit~="chip-label"] [data-hdr-divider],
 #channel-header[data-fit~="agents-count"] #agents-button [data-hdr-dots],
-#channel-header[data-fit~="agents-count"] #agents-button:not(:has(#agents-waiting)) { display: none; }
+#channel-header[data-fit~="agents-count"] #agents-button:not(:has(#agents-waiting)),
+#channel-header[data-fit~="check-in"] #check-in { display: none; }
 #channel-header[data-fit~="agents-short"] #agents-button [data-hdr-short] { display: inline; }
 /* Once Stop is an icon, a long channel name truncates. */
 #channel-header[data-fit~="stop-icon"] #channel-name { flex-shrink: 1; }

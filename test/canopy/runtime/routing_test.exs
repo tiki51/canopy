@@ -28,6 +28,7 @@ defmodule Canopy.Runtime.RoutingTest do
           {"handoff_request", false, {:main, "handoff"}},
           {"handoff_rejected", false, {:main, "handoff"}},
           {"handoff_accepted", false, {:light, "handoff_accepted"}},
+          {"check_in", false, {:main, "check_in"}},
           {"scheduled", false, {:light, "scheduled"}},
           {"escalation", false, {:main, "escalation"}},
           {"playbook", false, {:main, "playbook"}},
@@ -133,6 +134,7 @@ defmodule Canopy.Runtime.RoutingTest do
     assert Routing.kind_for_trigger("watch") == "watch"
     assert Routing.kind_for_trigger("playbook_nudge") == "playbook_nudge"
     assert Routing.kind_for_trigger("lock") == "lock_grant"
+    assert Routing.kind_for_trigger("check_in") == "check_in"
     assert Routing.kind_for_trigger("whatever") == "other"
   end
 
