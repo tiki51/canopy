@@ -3145,6 +3145,10 @@ defmodule CanopyWeb.TimelineComponents do
       "agent_started" ->
         "#{agent} started working"
 
+      # written from the reader's side: only the user presses Check in
+      "check_in_requested" ->
+        "You asked #{agent} to check in" <> check_in_suffix(p)
+
       "session_compacted" ->
         "#{agent}'s session was compacted after reaching #{p["context"]} tokens of context"
 
@@ -4041,6 +4045,15 @@ defmodule CanopyWeb.TimelineComponents do
 
   defp limit_verb(limit), do: "hit the #{limit["reason"] || "usage limit"}"
 
+  # "behind" is the runtime's word for what the check-in waits on: the
+  # owner's own turn, or another agent's turn that holds the channel
+  defp check_in_suffix(%{"outcome" => "queued", "behind" => "channel"}),
+    do: " · queued behind the current turn"
+
+  defp check_in_suffix(%{"outcome" => "queued"}), do: " · queued behind its current turn"
+  defp check_in_suffix(%{"outcome" => "lifted_hold"}), do: " · lifted the hold"
+  defp check_in_suffix(_), do: ""
+
   defp join_and([one]), do: one
   defp join_and(items), do: Enum.join(Enum.drop(items, -1), ", ") <> " and " <> List.last(items)
 
@@ -4196,6 +4209,7 @@ defmodule CanopyWeb.TimelineComponents do
   defp line_icon(%{event_type: type}), do: event_icon(type)
 
   defp event_icon("agent_started"), do: "hero-play-circle-mini"
+  defp event_icon("check_in_requested"), do: "hero-signal-mini"
   defp event_icon("session_reset"), do: "hero-arrow-path-mini"
   defp event_icon("session_compacted"), do: "hero-arrows-pointing-in-mini"
   defp event_icon("agent_turn_completed"), do: "hero-check-circle-mini"

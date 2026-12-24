@@ -111,6 +111,13 @@ const STATIC = [
   },
   {id: "changes", label: "Channel: show changes", keywords: ["diff", "git", "files"], when: ctx => Boolean(ctx.channel), action: {push: "open_changes"}},
   {
+    id: "check-in",
+    label: "Channel: check in",
+    keywords: ["status", "progress", "unstick", "nudge", "owner"],
+    when: inChannel,
+    action: {push: "check_in"},
+  },
+  {
     id: "library",
     label: "Channel: attach from the library",
     keywords: ["files", "documents", "share"],

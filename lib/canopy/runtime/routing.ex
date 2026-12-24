@@ -22,6 +22,7 @@ defmodule Canopy.Runtime.Routing do
   | `watch` | a GitHub watch found something |
   | `playbook` / `playbook_nudge` | a playbook run's start, approval, step, or stall nudge |
   | `lock_grant` | a lock the agent waited for |
+  | `check_in` | the user pressed Check in |
   | `escalation` | the re-run after `canopy_escalate`, or after a light turn failed |
   | `other` | anything else |
 
@@ -29,7 +30,7 @@ defmodule Canopy.Runtime.Routing do
   that force main: a merged wake goes light only if every part would, a warm
   main cache whose light lineage is cold stays on main, and a paused rule
   stays on main. Delegation tasks, playbook steps, and the user's own
-  messages always run on main.
+  messages always run on main, and so does a check-in.
   """
 
   @light_kinds ~w(agent_owner_fallback delegation_report handoff_accepted scheduled)
@@ -59,6 +60,7 @@ defmodule Canopy.Runtime.Routing do
   def kind_for_trigger("playbook_nudge"), do: "playbook_nudge"
   def kind_for_trigger("lock"), do: "lock_grant"
   def kind_for_trigger("compact"), do: "compact"
+  def kind_for_trigger("check_in"), do: "check_in"
   def kind_for_trigger("user"), do: "user_message"
   def kind_for_trigger("delegation"), do: "delegation_task"
   def kind_for_trigger("handoff"), do: "handoff_request"
@@ -181,6 +183,7 @@ defmodule Canopy.Runtime.Routing do
   defp kind_route({kind, _}) when kind in ["playbook", "playbook_nudge"], do: {:main, "playbook"}
   defp kind_route({"watch", _}), do: {:main, "watch"}
   defp kind_route({"lock_grant", _}), do: {:main, "lock"}
+  defp kind_route({"check_in", _}), do: {:main, "check_in"}
   defp kind_route({_kind, _}), do: {:main, "other"}
 
   # A merged wake goes light only if every part would; the first main part

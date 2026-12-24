@@ -165,7 +165,8 @@ defmodule CanopyWeb.ChannelLive do
   # `playbook_start.ex`, which answer 503 during a reset anyway).
   @runtime_events ~w(send send_thread abort interrupt_now stop_all switch_repository
                      reset_session respond_permission answer_question reject_question
-                     continue_chatter start_playbook answer_signoff reassign_coordinator)
+                     continue_chatter start_playbook answer_signoff reassign_coordinator
+                     check_in)
 
   @doc false
   def runtime_events, do: @runtime_events
@@ -689,6 +690,7 @@ defmodule CanopyWeb.ChannelLive do
     |> assign(:agent_statuses, agent_statuses)
     |> assign(:paused?, not resetting? and Runtime.paused?(id))
     |> assign(:stopped?, not resetting? and Runtime.stopped?(id))
+    |> assign(:check_in_pending?, not resetting? and Runtime.check_in_pending?(id))
     |> assign(:telemetry, telemetry)
     |> assign(:act, act)
     |> assign(:pending_text, %{})
@@ -1215,6 +1217,10 @@ defmodule CanopyWeb.ChannelLive do
        socket
        |> assign(:paused?, status in [:paused, :stopped])
        |> assign(:stopped?, status == :stopped)}
+
+  # the only place pending turns on: a press never sets it itself
+  def handle_info({:check_in, pending?}, socket),
+    do: {:noreply, assign(socket, :check_in_pending?, pending?)}
 
   # the same tick keeps the lock ages current
   def handle_info(:refresh_branch, socket) do
@@ -2176,6 +2182,63 @@ defmodule CanopyWeb.ChannelLive do
      )}
   end
 
+  # The header's Check in. The spinner is never set here: it follows the
+  # runtime's {:check_in, _} broadcast, so a check-in whose session or prompt
+  # then fails leaves the button idle, with the error line in the feed. The
+  # case has no catch-all, so a reply outside the contract fails loudly.
+  def handle_event("check_in", _params, socket) do
+    name = Map.get(socket.assigns.names, socket.assigns.channel.owner_agent_id, "the owner")
+
+    case Runtime.check_in(cid(socket)) do
+      {:ok, outcome} when outcome in [:started, :lifted_hold] ->
+        {:noreply, socket}
+
+      # the same value as the line's "behind", so the two agree
+      {:ok, {:queued, behind}} ->
+        whose = if behind == :owner, do: "its", else: "the"
+
+        {:noreply,
+         put_flash(
+           socket,
+           :info,
+           "Check-in queued: #{name} will check in after #{whose} current turn."
+         )}
+
+      {:ok, :already_pending} ->
+        {:noreply, put_flash(socket, :info, "A check-in is already on its way.")}
+
+      {:error, :limit_reached} ->
+        {:noreply, put_flash(socket, :error, "At its spend limit. Raise the limit to check in.")}
+
+      {:error, :archived} ->
+        {:noreply, put_flash(socket, :error, "This channel is archived.")}
+
+      {:error, :no_owner} ->
+        {:noreply, put_flash(socket, :error, "This channel has no owner to check in.")}
+
+      {:error, :engine_paused} ->
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           "#{name} is paused at its usage limit. Check in again when it resumes."
+         )}
+
+      {:error, :resetting} ->
+        {:noreply, put_flash(socket, :error, CanopyWeb.EnvironmentComponents.resetting_message())}
+
+      # the channel's server didn't answer in time. The press may still land;
+      # pressing again then answers "already on its way".
+      {:error, :busy} ->
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           "Couldn't confirm the check-in. Press Check in again; it won't start a second one."
+         )}
+    end
+  end
+
   def handle_event("toggle_activity", _params, socket) do
     compact? = not socket.assigns.compact?
 
@@ -3064,6 +3127,9 @@ defmodule CanopyWeb.ChannelLive do
             run={@run}
             names={@names}
             details?={@details? and !@thread and !@activity}
+            stopped?={@stopped?}
+            paused?={@paused?}
+            check_in_pending?={@check_in_pending?}
           />
 
           <.brief_panel
@@ -3395,6 +3461,9 @@ defmodule CanopyWeb.ChannelLive do
           editing_assistant?={@editing_assistant?}
           pa_decisions={@pa_decisions}
           pa_decisions_shown={@pa_decisions_shown}
+          stopped?={@stopped?}
+          paused?={@paused?}
+          check_in_pending?={@check_in_pending?}
           pa_name={Map.get(@names, @pa_id, "pa")}
           added_by={@added_by}
           compact?={@compact?}
@@ -3643,6 +3712,9 @@ defmodule CanopyWeb.ChannelLive do
   attr :run, :any, default: nil
   attr :names, :map, default: %{}
   attr :details?, :boolean, default: false
+  attr :stopped?, :boolean, default: false
+  attr :paused?, :boolean, default: false
+  attr :check_in_pending?, :boolean, default: false
 
   defp channel_header(assigns) do
     %{members: members, agent_statuses: statuses} = assigns
@@ -3656,15 +3728,17 @@ defmodule CanopyWeb.ChannelLive do
       |> assign(:agents_title, agents_title(sorted, statuses))
       |> assign(:waiting, Enum.count(members, &(Map.get(statuses, &1.id) == :awaiting_user)))
       |> assign(:dot, details_dot(assigns.locks, assigns.schedule_count))
+      |> assign_check_in()
 
     ~H"""
     <%!-- One row. The HeaderFit hook (assets/js/hooks/header_fit.js) fits it
          to the header's own width by setting data-fit, and the rules under
          "Channel header" in app.css act on it: the topic goes first, then
-         labels shorten and the spend and Changes buttons go (Details has
-         them), Stop drops its label, and on a phone the chips shrink to
-         icons and counts while the name truncates. The rest of the channel's
-         controls live in the Details panel. --%>
+         labels shorten and the spend button goes (Details has it), Stop
+         drops its label, and on a phone the chips shrink to icons and counts
+         while the name truncates. Check in has no twin in Details, so it
+         only loses its label. The rest of the channel's controls, Changes
+         among them, live in the Details panel. --%>
     <header
       id="channel-header"
       phx-hook="HeaderFit"
@@ -3815,17 +3889,32 @@ defmodule CanopyWeb.ChannelLive do
             />
             {spend_text(@channel, @spent, @spent_estimated)}
           </button>
+          <%!-- Pending comes only from the runtime (mount and the
+               {:check_in, _} broadcast), and the button stays pressable
+               while it spins: a second press answers "already on its way". --%>
           <button
+            :if={!@archived?}
             type="button"
-            id="open-changes"
+            id="check-in"
             data-hdr="rest"
             class="btn btn-sm btn-ghost gap-1.5 px-2 font-normal"
-            phx-click="open_changes"
-            title="Changes in the working tree"
-            aria-label="Changes"
+            phx-click="check_in"
+            disabled={@check_in_disabled?}
+            title={@check_in_title}
+            aria-label="Check in"
+            aria-busy={to_string(@check_in_pending?)}
           >
-            <.icon name="hero-document-plus-mini" class="size-4 text-base-content/60" />
-            <span data-hdr-label>Changes</span>
+            <.icon
+              :if={!@check_in_pending?}
+              name="hero-signal-mini"
+              class="size-4 text-base-content/60"
+            />
+            <.icon
+              :if={@check_in_pending?}
+              name="hero-arrow-path-mini"
+              class="size-4 text-base-content/60 animate-spin motion-reduce:animate-none"
+            />
+            <span data-hdr-label>Check in</span>
           </button>
           <span
             :if={!@archived?}
@@ -4018,6 +4107,9 @@ defmodule CanopyWeb.ChannelLive do
   attr :pa_name, :string, default: "pa", doc: "the assistant's handle (it may not be @pa)"
   attr :added_by, :map, default: %{}, doc: "`Channels.added_by/1`: agent id => who added it"
   attr :compact?, :boolean, default: true
+  attr :stopped?, :boolean, default: false
+  attr :paused?, :boolean, default: false
+  attr :check_in_pending?, :boolean, default: false
 
   # The channel's details in the side panel (the third kind, after a thread
   # and an activity): the task, the agents, the repository's locks, what runs
@@ -4028,6 +4120,7 @@ defmodule CanopyWeb.ChannelLive do
       assigns
       |> assign(:dm?, Channels.dm?(assigns.channel))
       |> assign(:archived?, Channels.archived?(assigns.channel))
+      |> assign_check_in()
 
     ~H"""
     <.side_panel id="details-panel" label="Channel details" close_click="close_panel">
@@ -4067,6 +4160,19 @@ defmodule CanopyWeb.ChannelLive do
             <dt class="text-base-content/50">Owner</dt>
             <dd id="owner-badge" class={!@channel.owner && "text-base-content/50"}>
               {if @channel.owner, do: "@" <> @channel.owner.name, else: "no owner"}
+              <%!-- the header's Check in, here too: the header hides it last,
+                   when Details squeezes the row --%>
+              <button
+                :if={@channel.owner && !@archived?}
+                type="button"
+                id="details-check-in"
+                class="ml-1 font-medium text-primary hover:underline disabled:cursor-not-allowed disabled:text-base-content/40 disabled:no-underline"
+                phx-click="check_in"
+                disabled={@check_in_disabled?}
+                title={@check_in_title}
+              >
+                {if @check_in_pending?, do: "· Checking in…", else: "· Check in"}
+              </button>
             </dd>
             <dt class="text-base-content/50">Branch</dt>
             <dd id="branch" class="min-w-0 truncate font-mono">{@branch || "—"}</dd>
@@ -4698,6 +4804,42 @@ defmodule CanopyWeb.ChannelLive do
 
   defp limit_reached?(%{spend_limit: limit}, spent) when is_number(limit), do: spent >= limit
   defp limit_reached?(_channel, _spent), do: false
+
+  # The Check in button's disabled state and title, first rule that applies.
+  # An owner missing from the members stays enabled: the server answers
+  # :no_owner, which flashes.
+  defp assign_check_in(assigns) do
+    %{channel: channel, members: members, names: names, spent: spent} = assigns
+    owner_id = channel.owner_agent_id
+    owner = owner_id && Enum.find(members, &(&1.id == owner_id))
+    name = Map.get(names, owner_id, "the owner")
+    ask = "Ask #{name} where things stand and to unstick what's stuck"
+
+    {disabled?, title} =
+      cond do
+        limit_reached?(channel, spent) ->
+          {true, "At its spend limit. Raise the limit to check in."}
+
+        is_nil(owner_id) ->
+          {true, "This channel has no owner to check in."}
+
+        owner && !owner.active ->
+          {true, "#{name} is inactive, so it can't check in."}
+
+        assigns.check_in_pending? ->
+          {false, "#{name} is checking in…"}
+
+        assigns.stopped? or assigns.paused? ->
+          {false, ask <> " (lifts the hold)"}
+
+        true ->
+          {false, ask}
+      end
+
+    assigns
+    |> assign(:check_in_disabled?, disabled?)
+    |> assign(:check_in_title, title)
+  end
 
   # The Assistant row's value: "Off", or the mode and how many decisions.
   defp pa_mode_value(mode, total) when mode in ["safe", "all"] do

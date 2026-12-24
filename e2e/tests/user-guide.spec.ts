@@ -10,7 +10,7 @@
 import { test, expect, Locator, Page } from "@playwright/test";
 import os from "node:os";
 import path from "node:path";
-import { send, timeline, clickHeader, openDetails } from "./helpers";
+import { send, timeline, clickHeader, openDetails, openChanges } from "./helpers";
 import { db, iso, sql } from "./site-helpers";
 import { stubNotifications, turnOn } from "./notify-helpers";
 
@@ -521,8 +521,7 @@ test.describe("screenshots for the user guide", () => {
     await page.locator("#toggle-details").click();
     await expect(page.locator("#details-panel")).toBeHidden();
 
-    await clickHeader(page, "open-changes");
-    await expect(page.locator("#changes-modal")).toBeVisible();
+    await openChanges(page);
     await page.locator('[id^="changed-file-"]', { hasText: "payments.py" }).first().click();
     await expect(page.locator("#file-diff")).toContainText("claim_charge");
     await shot(page, "changes-modal");

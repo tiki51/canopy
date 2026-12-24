@@ -2998,16 +2998,18 @@ defmodule CanopyWeb.ChannelLiveTest do
         refute has_element?(view, "#channel-header ##{id}")
       end
 
-      # Stop keeps its label longest; Changes and Details drop theirs first
+      # Stop keeps its label longest; Check in and Details drop theirs first.
+      # Changes lives in Details (and ⌘K, and the file chips).
       assert has_element?(view, "#stop-all[data-hdr=stop]")
-      assert has_element?(view, "#open-changes[data-hdr=rest]")
+      assert has_element?(view, "#check-in[data-hdr=rest]")
+      refute has_element?(view, "#open-changes")
 
       assert has_element?(
                view,
                "#toggle-details[data-hdr=rest][aria-expanded=false][aria-controls=details-panel]"
              )
 
-      for id <- ~w(agents-button edit-budget open-changes stop-all) do
+      for id <- ~w(agents-button edit-budget check-in stop-all) do
         assert has_element?(view, "##{id}[aria-label][title]")
       end
 
@@ -3108,7 +3110,8 @@ defmodule CanopyWeb.ChannelLiveTest do
       {:ok, view, _html} = open(conn_of(ctx), channel)
       refute has_element?(view, "#changes-modal")
 
-      view |> element("#open-changes") |> render_click()
+      details(view)
+      view |> element("#details-changes") |> render_click()
       assert has_element?(view, "#changed-files", "notes.txt")
 
       view |> element("#changed-files button", "notes.txt") |> render_click()

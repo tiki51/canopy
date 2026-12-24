@@ -917,6 +917,154 @@ defmodule Canopy.Runtime.Prompts do
     """
   end
 
+  @check_in_max_bytes 8_000
+
+  @doc """
+  The prompt of a check-in turn (the user pressed Check in), from a
+  `Canopy.CheckIn.Snapshot`: the facts, then the status shape and what to do
+  about what is stuck. Kept under about 8 KB: activity lines go first, then
+  the task's description, with a note that it was trimmed.
+  """
+  def check_in(snapshot) do
+    text = check_in_text(snapshot, false)
+
+    if byte_size(text) <= @check_in_max_bytes do
+      text
+    else
+      trim_check_in(snapshot)
+    end
+  end
+
+  @doc "A check-in's prompt when its snapshot could not be built."
+  def check_in_unavailable do
+    """
+    The user pressed Check in. Post where things stand in this channel, then unstick what is stuck. Start no new scope.
+
+    (snapshot unavailable: read the channel with canopy_messages_read and the task with canopy_task_get)
+
+    Post one message: **Check-in: <the goal in a few words>**, one line on where it stands, then Done, Moving, Stuck, Waiting on you, and **Did now:**. Write agent names in `code`, not @name, so the status wakes nobody. Then do what Did now says, and only that.
+    #{time_line()}
+    """
+  end
+
+  defp trim_check_in(%{activity: [_ | _] = activity} = snapshot) do
+    keep = div(length(activity), 2)
+
+    snapshot = %{
+      snapshot
+      | activity: Enum.take(activity, -keep),
+        activity_left_out: snapshot.activity_left_out + length(activity) - keep
+    }
+
+    text = check_in_text(snapshot, true)
+    if byte_size(text) <= @check_in_max_bytes, do: text, else: trim_check_in(snapshot)
+  end
+
+  defp trim_check_in(%{goal: %{kind: :task, description: d}} = snapshot) when is_binary(d),
+    do: trim_check_in(%{snapshot | goal: %{snapshot.goal | description: nil, result: nil}})
+
+  defp trim_check_in(snapshot), do: check_in_text(snapshot, true)
+
+  defp check_in_text(s, trimmed?) do
+    since = if s.since, do: "since the last check-in at #{s.since}", else: "covering the last day"
+
+    """
+    The user pressed Check in. Post where things stand in this channel, then unstick what is stuck. Start no new scope.
+
+    Snapshot from Canopy at #{s.now} (#{since})#{if trimmed?, do: " (trimmed)", else: ""}:
+    #{check_in_goal(s.goal)}
+    #{check_in_run(s.run)}
+    #{check_in_section("Open delegations", s.delegations, &check_in_delegation/1)}
+    #{check_in_section("Handoffs waiting", s.handoffs, &check_in_handoff/1)}
+    #{check_in_section("Waiting on the user", s.cards, &check_in_card/1)}
+    #{check_in_section("Working now", s.working, &"`#{&1.agent}` (#{&1.duration})")}
+    #{check_in_held(s.held)}Spend: #{s.spend}
+    #{check_in_activity(s)}
+
+    Post one message in this shape. Leave out empty sections, and write agent names in `code`, not @name, so the status wakes nobody:
+    **Check-in: <the goal in a few words>**
+    <one line on where it stands>
+    - **Done:** …
+    - **Moving:** …
+    - **Stuck:** …
+    - **Waiting on you:** …
+
+    **Did now:** what you are doing about each stuck item, or "Nothing needed."
+
+    Then do what Did now says, and only that:
+    - poke a quiet delegate (mention it);
+    - chase a handoff;
+    - advance or re-delegate a stalled step;#{if s.held != [], do: "\n- re-send a held item that still matters (mention the agent, or re-delegate);", else: ""}
+    Leave moving work alone. List what waits on the user, but don't ask again. If nothing is stuck, stop after the post.
+    #{time_line()}
+    """
+  end
+
+  defp check_in_goal(%{kind: :task} = t) do
+    "Goal: task #{t.id} \"#{t.title}\" (#{t.status})" <>
+      if(t.description, do: "\n  " <> t.description, else: "") <>
+      if(t.result, do: "\n  Result so far: " <> t.result, else: "")
+  end
+
+  defp check_in_goal(%{kind: :brief, text: text}), do: "Goal (the channel brief): " <> text
+  defp check_in_goal(nil), do: "Goal: none set (no task, no brief)"
+
+  defp check_in_run(nil), do: "Playbook: none running"
+
+  defp check_in_run(r) do
+    step =
+      if r.step,
+        do:
+          ", step #{r.position} of #{r.total} \"#{r.title}\" (#{r.step})" <>
+            if(r.on_step, do: ", on it #{r.on_step}", else: ""),
+        else: ""
+
+    waiting =
+      if r.status == "awaiting_approval", do: ", waiting for the user's approval", else: ""
+
+    last = if r.last_activity, do: "; last activity #{r.last_activity} ago", else: ""
+    stall = if r.stall_after, do: " (stall nudge after #{r.stall_after} min)", else: ""
+    "Playbook: #{r.playbook} (run #{r.id})#{step}#{waiting}#{last}#{stall}."
+  end
+
+  defp check_in_section(label, [], _fun), do: "#{label}: none"
+
+  defp check_in_section(label, items, fun),
+    do: "#{label}:\n" <> Enum.map_join(items, "\n", &("- " <> fun.(&1)))
+
+  defp check_in_delegation(d) do
+    step = if d.step, do: " (step #{d.step})", else: ""
+
+    "#{d.id} `#{d.from || "the user"}` → `#{d.to}`, #{d.status}, #{d.age}#{step}: \"#{d.description}\""
+  end
+
+  defp check_in_handoff(h) do
+    reason = if h.reason, do: ": \"#{h.reason}\"", else: ""
+    "#{h.id} `#{h.from}` → `#{h.to}`, #{h.age}#{reason}"
+  end
+
+  defp check_in_card(c) do
+    label = if c.label, do: ": \"#{c.label}\"", else: ""
+    "#{c.kind} #{c.id} from `#{c.agent || "an agent"}`, #{c.age}#{label}"
+  end
+
+  defp check_in_held([]), do: ""
+
+  defp check_in_held(held) do
+    "Held and dropped when the user's check-in lifted the hold (they did not run):\n" <>
+      Enum.map_join(held, "\n", &"- `#{&1.agent}`: #{&1.what}") <> "\n"
+  end
+
+  defp check_in_activity(%{activity: [], turns: turns}),
+    do: "Since then: nothing new (#{turns} agent #{if turns == 1, do: "turn", else: "turns"})."
+
+  defp check_in_activity(%{activity: lines, turns: turns, activity_left_out: left_out}) do
+    more = if left_out > 0, do: "\n(#{left_out} earlier lines not shown)", else: ""
+
+    "Since then (#{turns} agent #{if turns == 1, do: "turn", else: "turns"}):\n" <>
+      Enum.map_join(lines, "\n", &("- " <> &1)) <> more
+  end
+
   # a run started without a brief works from the playbook alone; files
   # posted with it (its kickoff) are the brief too
   defp run_brief(brief, at, kickoff) do

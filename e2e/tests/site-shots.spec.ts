@@ -19,7 +19,7 @@
 // Files are named pb-* so they sit beside the billing-story stills until the
 // site switches over.
 import { test, expect, Locator, Page } from "@playwright/test";
-import { clickHeader, gotoLive } from "./helpers";
+import { clickHeader, gotoLive, openChanges } from "./helpers";
 import { BRIEF, around, bottom, dismissFlash, park, prepare, shot, sidebarChannel, sql, waitUntilLocal, wanted } from "./site-helpers";
 
 const enabled = process.env.SITE === "1" && process.env.CANOPY_SEED?.includes("seed-reports");
@@ -232,8 +232,7 @@ test.describe("stills for canopy_site", () => {
     // The summary is on the card itself, so the card is the anchor.
     await storyShot(page, "pb-story-07-signoff", signoff, [signoff]);
     await bottom(page);
-    await clickHeader(page, "open-changes");
-    await expect(page.locator("#changes-modal")).toBeVisible();
+    await openChanges(page);
     await expect(page.locator("#changed-files li")).toHaveCount(5);
     await page.locator('[id^="changed-file-"]', { hasText: "reports.py" }).first().click();
     await expect(page.locator("#file-diff")).toContainText("export_csv");

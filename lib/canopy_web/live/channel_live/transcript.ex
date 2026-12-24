@@ -995,6 +995,7 @@ defmodule CanopyWeb.ChannelLive.Transcript do
     "watch" => "a watch",
     "playbook" => "a playbook",
     "playbook_nudge" => "a playbook nudge",
+    "check_in" => "a check-in",
     "lock" => "a lock",
     "escalation" => "an escalation"
   }

@@ -90,7 +90,7 @@ test.describe("layout", () => {
     await expectHeaderFits(page);
     await expectNoPageScroll(page);
     await expect(page.locator("#lock-chip-tests")).toContainText("tests");
-    await expect(page.locator("#open-changes")).toContainText("Changes");
+    await expect(page.locator("#check-in")).toContainText("Check in");
     await expect(page.locator("#toggle-details")).toContainText("Details");
     await expect(page.locator("#stop-all")).toContainText("Stop");
 
@@ -103,7 +103,9 @@ test.describe("layout", () => {
     await expect(page.locator("#stop-all")).toBeVisible();
     // icon-only controls keep a name and a tooltip
     await expect(page.locator("#toggle-details")).toHaveAttribute("aria-expanded", "true");
-    await expect(page.locator("#open-changes")).toHaveAttribute("title", /changes/i);
+    await expect(page.locator("#check-in")).toHaveAttribute("title", /check|where things stand/i);
+    await expect(page.locator("#check-in")).toHaveAttribute("aria-label", "Check in");
+    await expect(page.locator("#check-in [data-hdr-label]")).toBeHidden();
 
     await page.setViewportSize({ width: 1024, height: 768 });
     await expectHeaderFits(page);

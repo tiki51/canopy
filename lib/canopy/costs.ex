@@ -278,6 +278,7 @@ defmodule Canopy.Costs do
   defp trigger_label("watch"), do: "GitHub watches"
   defp trigger_label("playbook"), do: "playbook runs"
   defp trigger_label("playbook_nudge"), do: "playbook stall nudges"
+  defp trigger_label("check_in"), do: "check-ins"
   defp trigger_label(_), do: "not recorded"
 
   @doc """

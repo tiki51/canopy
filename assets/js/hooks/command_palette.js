@@ -13,7 +13,7 @@
 //
 // Recents (localStorage "canopy:cmdk-recent", most recent first) hold the
 // channels, DMs and agents you visit as well as what you pick here.
-import {rank, tokens} from "../command_palette/match"
+import {commandPhrase, rank, tokens} from "../command_palette/match"
 import {commands as pageCommands} from "../command_palette/commands"
 import {markKeyboardArchive} from "../sidebar/archive_origin"
 
@@ -143,6 +143,7 @@ const CommandPalette = {
       kind: "command",
       label: command.label,
       fields: [command.label, ...(command.keywords || [])],
+      phrase: commandPhrase(command.label),
       command,
     }))
   },

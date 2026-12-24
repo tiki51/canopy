@@ -756,6 +756,54 @@ defmodule CanopyWeb.TimelineComponentsTest do
     assert html =~ ~s(class="block px-4 bg-error/10")
   end
 
+  describe "check-in lines" do
+    defp check_in_event(payload) do
+      %{
+        id: "evt_c",
+        event_type: "check_in_requested",
+        agent_id: "agt_pm",
+        inserted_at: ~U[2026-12-24 12:00:00Z],
+        payload: Map.put(payload, "by", "user")
+      }
+    end
+
+    test "say what the press did, from the reader's side, and are never routine" do
+      names = %{"agt_pm" => "project-manager"}
+      text = &TimelineComponents.event_text(check_in_event(&1), names, "Priya")
+
+      assert text.(%{"outcome" => "started", "behind" => nil}) ==
+               "You asked @project-manager to check in"
+
+      assert text.(%{"outcome" => "queued", "behind" => "owner"}) ==
+               "You asked @project-manager to check in · queued behind its current turn"
+
+      assert text.(%{"outcome" => "queued", "behind" => "channel"}) ==
+               "You asked @project-manager to check in · queued behind the current turn"
+
+      assert text.(%{"outcome" => "lifted_hold"}) ==
+               "You asked @project-manager to check in · lifted the hold"
+
+      refute TimelineComponents.activity_class(check_in_event(%{"outcome" => "started"}))
+    end
+
+    test "render as a muted line with the signal icon" do
+      assigns = %{event: check_in_event(%{"outcome" => "started"})}
+
+      html =
+        rendered_to_string(~H"""
+        <TimelineComponents.timeline_item
+          id="e"
+          event={@event}
+          names={%{"agt_pm" => "project-manager"}}
+          user_name="Priya"
+        />
+        """)
+
+      assert html =~ "hero-signal-mini"
+      assert html =~ "You asked @project-manager to check in"
+    end
+  end
+
   describe "brief lines" do
     defp brief_event(by, body, agent_id \\ nil) do
       %{
