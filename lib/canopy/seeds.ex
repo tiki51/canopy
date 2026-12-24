@@ -175,6 +175,16 @@ defmodule Canopy.Seeds do
           record(:existing, :agent, agent.name)
       end
     end
+
+    seed_assistant()
+  end
+
+  # The personal assistant, last: `@pa`, or the name it fell back to.
+  defp seed_assistant do
+    case Canopy.Assistant.get() do
+      nil -> record(:created, :agent, Canopy.Assistant.agent().name)
+      pa -> record(:existing, :agent, pa.name)
+    end
   end
 
   # Created when missing, from whichever of its agents exist; an existing team

@@ -62,6 +62,27 @@ defmodule Canopy.MCP.Server do
   component(Tools.PlaybookSave, name: "playbook_save")
   component(Tools.SignoffRequest, name: "signoff_request")
   component(Tools.WatchCreate, name: "watch_create")
+  # the personal assistant's own (`assistant_only_tools/0`)
+  component(Tools.AgentUpdate, name: "agent_update")
+  component(Tools.PlaybookUpdate, name: "playbook_update")
+  component(Tools.PlaybookDelete, name: "playbook_delete")
+  component(Tools.SectionCreate, name: "section_create")
+  component(Tools.SectionRename, name: "section_rename")
+  component(Tools.SectionDelete, name: "section_delete")
+  component(Tools.ChannelMove, name: "channel_move")
+  component(Tools.ChannelRename, name: "channel_rename")
+  component(Tools.ChannelArchive, name: "channel_archive")
+  component(Tools.ChannelReopen, name: "channel_reopen")
+  component(Tools.SessionTitle, name: "session_title")
+  component(Tools.AssistantDecide, name: "assistant_decide")
+
+  @assistant_only_tools ~w(
+    agent_update playbook_update playbook_delete section_create section_rename section_delete
+    channel_move channel_rename channel_archive channel_reopen session_title assistant_decide
+  )
+
+  @doc "The tools only the personal assistant may call; hidden from other agents where the engine allows."
+  def assistant_only_tools, do: @assistant_only_tools
 
   @tool_names ~w(
     channels_list channel_get messages_read message_get messages_search message_send thread_reply react
@@ -73,7 +94,7 @@ defmodule Canopy.MCP.Server do
     lock_acquire lock_release locks_list
     playbooks_list playbook_get playbook_start playbook_advance playbook_cancel playbook_save
     signoff_request watch_create
-  )
+  ) ++ @assistant_only_tools
 
   @doc "The names of every tool this server exposes, in registration order."
   def tool_names, do: @tool_names

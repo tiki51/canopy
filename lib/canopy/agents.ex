@@ -74,6 +74,8 @@ defmodule Canopy.Agents do
     |> tap_changed()
   end
 
+  def deactivate(%Agent{kind: "assistant"}), do: {:error, :assistant}
+
   def deactivate(%Agent{} = agent) do
     with {:ok, agent} <- agent |> Ecto.Changeset.change(active: false) |> Repo.update() do
       Canopy.Schedules.pause_for_agent(agent.id, "@#{agent.name} was deactivated")
@@ -82,6 +84,14 @@ defmodule Canopy.Agents do
       {:ok, agent}
     end
   end
+
+  @doc "True for the personal assistant (`Canopy.Assistant`), by struct or id."
+  def assistant?(%Agent{kind: kind}), do: kind == "assistant"
+
+  def assistant?(id) when is_binary(id),
+    do: Repo.exists?(from a in Agent, where: a.id == ^id and a.kind == "assistant")
+
+  def assistant?(_), do: false
 
   @topic "agents"
 

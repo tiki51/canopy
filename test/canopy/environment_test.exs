@@ -134,7 +134,8 @@ defmodule Canopy.EnvironmentTest do
       assert %{id: ^id, status: :done, backup_path: backup, seed: seed} = result
       assert String.starts_with?(id, "rst_")
       assert File.exists?(backup)
-      assert length(seed.created) == length(Seeds.agent_names()) + 3
+      # the starters, the assistant, the team and two playbooks
+      assert length(seed.created) == length(Seeds.agent_names()) + 4
       assert Environment.last_reset() == result
       assert Environment.status() == :idle
       refute Environment.resetting?()
@@ -143,7 +144,9 @@ defmodule Canopy.EnvironmentTest do
       for table <- Clear.cleared_tables() -- ~w(agents teams team_members playbooks),
           do: assert(count(table) == 0, table)
 
-      assert Enum.sort(Enum.map(Agents.list(), & &1.name)) == Enum.sort(Seeds.agent_names())
+      assert Enum.sort(Enum.map(Agents.list(), & &1.name)) ==
+               Enum.sort(Seeds.agent_names() ++ ["pa"])
+
       assert Enum.map(Canopy.Teams.list(), & &1.name) == ["bugfix-team"]
 
       # kept
@@ -261,7 +264,7 @@ defmodule Canopy.EnvironmentTest do
       assert Canopy.Runtime.Supervisor.whereis(channel.id) == nil
 
       # the seed's rows were cleared and seeded again, once
-      assert length(Agents.list()) == length(Seeds.agent_names())
+      assert length(Agents.list()) == length(Seeds.agent_names()) + 1
     end
 
     test "step_delay_ms holds each step open" do

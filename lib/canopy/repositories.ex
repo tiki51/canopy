@@ -17,7 +17,7 @@ defmodule Canopy.Repositories do
   def list_with_channels do
     channels =
       Canopy.Channels.list()
-      |> Enum.reject(&Canopy.Channels.dm?/1)
+      |> Enum.reject(&(&1.kind in ["dm", "pa"]))
       |> Enum.group_by(& &1.repository_id)
 
     sections = Canopy.Channels.Sections.list_all() |> Enum.group_by(& &1.repository_id)

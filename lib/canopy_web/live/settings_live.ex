@@ -31,6 +31,7 @@ defmodule CanopyWeb.SettingsLive do
 
   alias CanopyWeb.{
     AppearanceComponents,
+    AssistantScreen,
     CodexOptions,
     EngineComponents,
     EnvironmentComponents,
@@ -112,6 +113,18 @@ defmodule CanopyWeb.SettingsLive do
   defp reset_result(_id), do: nil
 
   @impl true
+  # The section on screen (the .SettingsSection hook), for the assistant: in
+  # `extra` and in the title its chip and prompt show.
+  def handle_event("pa_section", %{"section" => section}, socket) when is_binary(section) do
+    section = String.slice(section, 0, 60)
+
+    {:noreply,
+     AssistantScreen.put(socket, %{
+       "title" => "Settings › " <> section,
+       "extra" => %{"section" => section}
+     })}
+  end
+
   def handle_event("validate_opencode", %{"setting" => params}, socket) do
     changeset =
       socket.assigns.setting
@@ -1093,6 +1106,47 @@ defmodule CanopyWeb.SettingsLive do
         title="Settings"
         subtitle="Engines, your name, appearance, notifications, and the MCP bridge"
       >
+        <%!-- Tells the assistant which section is on screen (its chip). --%>
+        <div id="settings-section-watch" phx-hook=".SettingsSection" hidden></div>
+        <script :type={Phoenix.LiveView.ColocatedHook} name=".SettingsSection">
+          // The topmost panel still showing in the scrolled page body is
+          // "the section you're in"; sent once it has settled, and only when
+          // it changes.
+          export default {
+            mounted() {
+              this.visible = new Map()
+              this.sent = null
+              const panels = () => document.querySelectorAll("section[id$='-panel']")
+              this.observer = new IntersectionObserver(entries => {
+                for (const e of entries) {
+                  if (e.isIntersecting) this.visible.set(e.target, e.boundingClientRect.top)
+                  else this.visible.delete(e.target)
+                }
+                clearTimeout(this.timer)
+                this.timer = setTimeout(() => this.report(), 300)
+              }, {threshold: [0, 0.25]})
+              panels().forEach(p => this.observer.observe(p))
+            },
+            report() {
+              // the last panel whose top has passed the reading line, else
+              // the first one showing
+              const shown = [...this.visible.keys()]
+                .map(el => [el, el.getBoundingClientRect().top])
+                .sort((a, b) => a[1] - b[1])
+              const passed = shown.filter(([, y]) => y <= 160)
+              const top = passed.length ? passed[passed.length - 1] : shown[0]
+              const title = top && top[0].querySelector("h2")?.textContent.trim()
+              if (title && title !== this.sent) {
+                this.sent = title
+                this.pushEvent("pa_section", {section: title})
+              }
+            },
+            destroyed() {
+              clearTimeout(this.timer)
+              this.observer?.disconnect()
+            }
+          }
+        </script>
         <:actions>
           <%!-- Opens the setup modal over this page (CanopyWeb.Nav). --%>
           <button

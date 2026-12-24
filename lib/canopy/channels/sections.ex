@@ -196,6 +196,7 @@ defmodule Canopy.Channels.Sections do
   Archived channels may be moved; they keep the section when reopened.
   """
   def move_channel(%Channel{kind: "dm"}, _section), do: {:error, :dm}
+  def move_channel(%Channel{kind: "pa"}, _section), do: {:error, :dm}
 
   def move_channel(%Channel{repository_id: repo_id}, %Section{repository_id: other})
       when repo_id != other,

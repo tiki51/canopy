@@ -140,9 +140,16 @@ defmodule Canopy.Signoffs do
   `:choice_index`, `:note`.
   """
   def multi_resolve(%Multi{} = multi, %SignoffRequest{} = signoff, attrs, run) do
+    {footer, attrs} = attrs |> Map.new() |> Map.pop(:footer)
+
+    attrs =
+      if footer, do: Map.put(attrs, :resolved_by, "assistant"), else: attrs
+
     multi
     |> Multi.update(:signoff, resolve_changeset(signoff, attrs))
-    |> Timeline.multi_record(:signoff_event, fn %{signoff: s} -> resolved_event(s, run, %{}) end)
+    |> Timeline.multi_record(:signoff_event, fn %{signoff: s} ->
+      resolved_event(s, run, footer || %{})
+    end)
   end
 
   @doc "Withdraws every pending card of the run (it was cancelled), each with a `signoff_withdrawn` line."
@@ -180,26 +187,41 @@ defmodule Canopy.Signoffs do
   The user accepts a pending card: `option_index` (0-based) picks an option,
   and is required on a card with options and nil on a plain one. Returns
   `{:ok, card}` or `{:error, reason}` with a reason to show the user.
+
+  `by:` is the personal assistant's footer (`%{"by" => "assistant",
+  "answered_by", "pa_decision_id", "pa_reason"}`) when it answers for the
+  user: `resolved_by` is then "assistant", `signoff_resolved` carries the
+  footer, and a freestanding answer is posted by the assistant.
   """
-  def accept(signoff_or_id, option_index, note) do
+  def accept(signoff_or_id, option_index, note, opts \\ []) do
+    footer = footer(opts[:by])
+
     with {:ok, signoff} <- fetch_pending(signoff_or_id),
          {:ok, note} <- check_note(note),
          {:ok, choice} <- choice(signoff, option_index) do
       if signoff.run_id,
-        do: answer_run(signoff, :accept, choice, option_index, note),
-        else: answer_freestanding(signoff, "accepted", choice, option_index, note)
+        do: answer_run(signoff, :accept, choice, option_index, note, footer),
+        else: answer_freestanding(signoff, "accepted", choice, option_index, note, footer)
     end
   end
 
-  @doc "The user rejects a pending card (all its options, when it has some). The note is optional."
-  def reject(signoff_or_id, note) do
+  @doc """
+  The user rejects a pending card (all its options, when it has some). The
+  note is optional; `by:` as for `accept/4`.
+  """
+  def reject(signoff_or_id, note, opts \\ []) do
+    footer = footer(opts[:by])
+
     with {:ok, signoff} <- fetch_pending(signoff_or_id),
          {:ok, note} <- check_note(note) do
       if signoff.run_id,
-        do: answer_run(signoff, :reject, nil, nil, note),
-        else: answer_freestanding(signoff, "rejected", nil, nil, note)
+        do: answer_run(signoff, :reject, nil, nil, note, footer),
+        else: answer_freestanding(signoff, "rejected", nil, nil, note, footer)
     end
   end
+
+  defp footer(%{"by" => "assistant"} = footer), do: footer
+  defp footer(_), do: nil
 
   # A fast path for the flash only: the answer is made single by the run's
   # transaction (run-linked) or by the claim (freestanding).
@@ -233,7 +255,7 @@ defmodule Canopy.Signoffs do
 
   defp choice(_signoff, _index), do: {:error, "pick an option"}
 
-  defp answer_run(signoff, verdict, choice, index, note) do
+  defp answer_run(signoff, verdict, choice, index, note, footer) do
     case Runs.get(signoff.run_id) do
       nil ->
         {:error, @stale}
@@ -242,10 +264,15 @@ defmodule Canopy.Signoffs do
         result =
           case verdict do
             :accept ->
-              Runs.approve(run, note, signoff: signoff, choice: choice, choice_index: index)
+              Runs.approve(run, note,
+                signoff: signoff,
+                choice: choice,
+                choice_index: index,
+                by: footer
+              )
 
             :reject ->
-              Runs.request_changes(run, note, signoff: signoff)
+              Runs.request_changes(run, note, signoff: signoff, by: footer)
           end
 
         case result do
@@ -261,7 +288,7 @@ defmodule Canopy.Signoffs do
   # The claim comes before the post on purpose: if the process dies in
   # between, the card stays answered and the agent is never woken. That is
   # accepted for v1; posting first would wake the agent twice on a race.
-  defp answer_freestanding(signoff, status, choice, index, note) do
+  defp answer_freestanding(signoff, status, choice, index, note, footer) do
     channel = Channels.get!(signoff.channel_id)
     archived? = Channels.archived?(channel)
     agent = signoff.agent_id && Agents.get(signoff.agent_id)
@@ -275,15 +302,20 @@ defmodule Canopy.Signoffs do
           status: status,
           choice: choice && choice["label"],
           choice_index: index,
-          note: note
+          note: note,
+          footer: footer
         }
 
-        with :ok <- claim(signoff, attrs) do
-          # nobody to tell: an archived channel's reject, or an asker that is gone
-          if archived? or is_nil(agent),
-            do: finish(signoff.id, nil),
-            else: post_and_finish(signoff, agent, attrs)
-        end
+        result =
+          with :ok <- claim(signoff, attrs) do
+            # nobody to tell: an archived channel's reject, or an asker that is gone
+            if archived? or is_nil(agent),
+              do: finish(signoff.id, nil, footer),
+              else: post_and_finish(signoff, agent, attrs)
+          end
+
+        with {:ok, card} <- result, do: Canopy.Assistant.Decisions.card_closed(card.id)
+        result
     end
   end
 
@@ -295,7 +327,7 @@ defmodule Canopy.Signoffs do
       choice: attrs.choice,
       choice_index: attrs.choice_index,
       note: attrs.note,
-      resolved_by: "user",
+      resolved_by: if(attrs.footer, do: "assistant", else: "user"),
       resolved_at: now,
       updated_at: now
     ]
@@ -322,16 +354,32 @@ defmodule Canopy.Signoffs do
     body = Prompts.signoff_answer_message(agent.name, signoff, attrs)
 
     # only the asker wakes: the title, labels and note may name other agents
-    case Runtime.post_user_message(signoff.channel_id, body, mentions: [agent.id]) do
+    case post_answer(signoff, body, agent, attrs.footer) do
       {:ok, %Canopy.Messages.Message{id: message_id}} ->
-        finish(signoff.id, message_id)
+        finish(signoff.id, message_id, attrs.footer)
 
       {:ok, _other} ->
-        finish(signoff.id, nil)
+        finish(signoff.id, nil, attrs.footer)
 
       {:error, reason} ->
         unclaim(signoff, attrs.status)
         {:error, if(is_binary(reason), do: reason, else: "could not post the answer")}
+    end
+  end
+
+  # The user's answer is posted as the user; the assistant's by the
+  # assistant, an agent message (so it never resets the chatter budget).
+  defp post_answer(signoff, body, agent, nil),
+    do: Runtime.post_user_message(signoff.channel_id, body, mentions: [agent.id])
+
+  defp post_answer(signoff, body, agent, %{"answered_by" => pa_id}) do
+    with {:ok, _pid} <- Runtime.ensure_channel(signoff.channel_id) do
+      Canopy.Messages.post_agent_message(
+        signoff.channel_id,
+        pa_id,
+        body <> "\n\n(Answered for the user.)",
+        mentions: [agent.id]
+      )
     end
   end
 
@@ -352,9 +400,10 @@ defmodule Canopy.Signoffs do
     )
   end
 
-  defp finish(id, message_id) do
+  defp finish(id, message_id, footer) do
     signoff = Repo.get!(SignoffRequest, id)
     extra = if message_id, do: %{"delivered" => "message", "message_id" => message_id}, else: %{}
+    extra = Map.merge(extra, footer || %{})
 
     Multi.new()
     |> Multi.update(:signoff, Ecto.Changeset.change(signoff, message_id: message_id))

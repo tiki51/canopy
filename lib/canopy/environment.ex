@@ -49,7 +49,7 @@ defmodule Canopy.Environment do
         channels: count("channels", kind: "channel"),
         dms: count("channels", kind: "dm"),
         messages: count("messages"),
-        agents: count("agents"),
+        agents: count("agents", kind: "agent"),
         teams: count("teams"),
         playbooks: count("playbooks"),
         runs: count("playbook_runs"),

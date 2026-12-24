@@ -321,23 +321,39 @@ defmodule CanopyWeb.SignoffComponents do
   @doc """
   The row a `signoff_resolved` event leaves where the card was, drawn from
   the payload alone (stream items aren't re-read). A freestanding answer was
-  posted as the user's own message, which already says it, so its row is
-  hidden.
+  posted as a message, which already says it, so its row is hidden; when the
+  assistant posted it (`"answered_by"`), the "answered for you" footer stands
+  in for the row, right under that message. `names` (agent id => name) names
+  the assistant.
   """
   attr :id, :string, required: true
   attr :event, :map, required: true
+  attr :names, :map, default: %{}
 
-  def signoff_line(%{event: %{payload: %{"delivered" => "message"}}} = assigns) do
+  def signoff_line(%{event: %{payload: %{"delivered" => "message"} = p}} = assigns) do
+    assigns = assign(assigns, :pa_name, pa_name(p, assigns.names))
+
     ~H"""
     <div id={@id}>
       <div id={"signoff-resolved-#{@event.ref_id}"} data-status={@event.payload["status"]} hidden>
       </div>
+      <CanopyWeb.AssistantComponents.answered_footer
+        :if={@pa_name}
+        id={"signoff-answered-#{@event.ref_id}"}
+        payload={@event.payload}
+        name={@pa_name}
+        channel_id={@event.channel_id}
+        class="-mt-1 pb-1.5 pl-14 pr-3 sm:pl-[68px] sm:pr-6"
+      />
     </div>
     """
   end
 
   def signoff_line(assigns) do
-    assigns = assign(assigns, :p, assigns.event.payload)
+    assigns =
+      assigns
+      |> assign(:p, assigns.event.payload)
+      |> assign(:pa_name, pa_name(assigns.event.payload, assigns.names))
 
     ~H"""
     <div id={@id}>
@@ -358,50 +374,68 @@ defmodule CanopyWeb.SignoffComponents do
           ]}
         />
         <span class="min-w-0 flex-1">
-          {resolved_parts(@p)}
+          {resolved_parts(@p, who(@pa_name))}
           <span :if={note = present(@p["note"])} class="text-base-content/60">— “{note}”</span>
         </span>
         <.stamp at={@event.inserted_at} class="shrink-0 text-xs text-base-content/50" />
       </div>
+      <CanopyWeb.AssistantComponents.answered_footer
+        :if={@pa_name}
+        id={"signoff-answered-#{@event.ref_id}"}
+        payload={@p}
+        name={@pa_name}
+        channel_id={@event.channel_id}
+        class="mx-3 mb-1 px-4 sm:mx-6"
+      />
     </div>
     """
   end
 
-  defp resolved_parts(p) do
-    assigns = %{p: p, subject: subject(p)}
+  # The assistant's handle when it answered (`"answered_by"`), else nil.
+  defp pa_name(%{"answered_by" => id}, names) when is_binary(id), do: Map.get(names, id, "pa")
+  defp pa_name(_payload, _names), do: nil
+
+  defp who(nil), do: "You"
+  defp who(name), do: "@" <> name
+
+  defp resolved_parts(p, who) do
+    assigns = %{p: p, subject: subject(p), who: who}
 
     ~H"""
     <%= cond do %>
       <% @p["status"] == "accepted" and is_integer(@p["choice_index"]) -> %>
-        <b>You accepted</b>
+        <b>{@who} accepted</b>
         <span class="font-medium">{letter(@p["choice_index"])} · {@p["choice"]}</span> for {@subject}
       <% @p["status"] == "accepted" -> %>
-        <b>You accepted</b> {@subject}
+        <b>{@who} accepted</b> {@subject}
       <% (@p["options_count"] || 0) > 0 -> %>
-        <b>You rejected all</b> options for {@subject}
+        <b>{@who} rejected all</b> options for {@subject}
       <% true -> %>
-        <b>You rejected</b> {@subject}
+        <b>{@who} rejected</b> {@subject}
     <% end %>
     """
   end
 
-  @doc "Plain text of a resolved row, for tests and the activity log."
-  def resolved_text(p) do
+  @doc """
+  Plain text of a resolved row, for tests and the activity log. `who` is
+  "You", or the assistant's handle when it answered.
+  """
+  def resolved_text(p, who \\ "You") do
     s = subject(p)
 
     text =
       cond do
         p["status"] == "accepted" and is_integer(p["choice_index"]) ->
-          "You accepted #{letter(p["choice_index"])} · #{p["choice"]} for #{s}"
+          "#{who} accepted #{letter(p["choice_index"])} · #{p["choice"]} for #{s}"
 
         p["status"] == "accepted" ->
-          "You accepted #{s}"
+          "#{who} accepted #{s}"
 
         (p["options_count"] || 0) > 0 ->
-          "You rejected all options for #{s}"
+          "#{who} rejected all options for #{s}"
 
         true ->
-          "You rejected #{s}"
+          "#{who} rejected #{s}"
       end
 
     case present(p["note"]) do
@@ -429,6 +463,9 @@ defmodule CanopyWeb.SignoffComponents do
 
     "#{who} asked for your sign-off" <> if(p["title"], do: " on #{p["title"]}", else: "")
   end
+
+  def event_line("signoff_resolved", %{"by" => "assistant"} = p, _agent_name),
+    do: resolved_text(p, "The assistant")
 
   def event_line("signoff_resolved", p, _agent_name), do: resolved_text(p)
 

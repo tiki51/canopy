@@ -60,11 +60,22 @@ defmodule Canopy.Teams.Team do
   defp validate_members(changeset, member_ids) do
     lead = get_field(changeset, :lead_agent_id)
 
-    if is_nil(lead) or lead in member_ids do
-      changeset
-    else
-      add_error(changeset, :lead_agent_id, "choose a new lead before removing the current one")
+    cond do
+      assistant_among?(member_ids) ->
+        add_error(changeset, :agent_ids, "the personal assistant can't join a team")
+
+      is_nil(lead) or lead in member_ids ->
+        changeset
+
+      true ->
+        add_error(changeset, :lead_agent_id, "choose a new lead before removing the current one")
     end
+  end
+
+  defp assistant_among?(member_ids) do
+    import Ecto.Query, only: [from: 2]
+
+    Canopy.Repo.exists?(from a in Agent, where: a.id in ^member_ids and a.kind == "assistant")
   end
 
   defp normalize_name(name) when is_binary(name) do

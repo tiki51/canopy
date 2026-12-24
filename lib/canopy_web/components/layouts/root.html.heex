@@ -68,6 +68,36 @@
     </script>
   </head>
   <body>
+    <%!-- The assistant's parrot (mark 2, the close-up head), drawn once and
+         used by `CanopyWeb.AssistantComponents.pa_mark/1`. Fixed colours from
+         the app icon, so it reads the same in every palette and in dark mode.
+         The root layout is never patched, so the ids stay unique. --%>
+    <svg width="0" height="0" class="absolute" aria-hidden="true" focusable="false">
+      <defs>
+        <clipPath id="pa-cc"><circle cx="24" cy="24" r="24" /></clipPath>
+        <g id="pa-bird">
+          <path d="M25 14 C22 8.5 17 6 11 6.5 C14 11 19 14 25 14Z" fill="#6BEA8A" />
+          <path d="M27 13 C27 7.5 30 4 35 3 C34.5 8 31.5 11.5 27 13Z" fill="#6BEA8A" />
+          <path
+            d="M14 50 C10 36 12 22 20 16 C25 12 33 12 36 17 C38 20 38 24 36 27 C33 33 26 40 20 50Z"
+            fill="#3DCB6C"
+          />
+          <path d="M16 41 C15 34 18 28 25.5 26.5 C25.5 33 22 38 16 41Z" fill="#1E7A52" />
+          <path
+            d="M35 16 C39 15.5 42.5 18 42 22.5 C41.7 25.5 40.5 27.5 38.8 29 C39.2 26.5 38.2 25 36 24.5Z"
+            fill="#F3EEDD"
+          />
+          <circle cx="30" cy="19.5" r="2.6" fill="#fff" />
+          <circle cx="30.7" cy="19.5" r="1.25" fill="#12244A" />
+        </g>
+        <symbol id="pa-mark-2" viewBox="0 0 48 48">
+          <g clip-path="url(#pa-cc)">
+            <circle cx="24" cy="24" r="24" fill="#12244A" />
+            <g transform="translate(-17 -4) scale(1.45)"><use href="#pa-bird" /></g>
+          </g>
+        </symbol>
+      </defs>
+    </svg>
     <%!-- Confirmation dialog for [data-canopy-confirm] controls (see app.js). --%>
     <dialog
       id="canopy-confirm"

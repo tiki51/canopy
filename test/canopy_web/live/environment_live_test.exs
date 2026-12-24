@@ -80,7 +80,7 @@ defmodule CanopyWeb.EnvironmentLiveTest do
       html = render_async(view)
 
       assert has_element?(view, "#seed-result[role=status]")
-      assert html =~ "Created #{length(Seeds.agent_names()) + 3}"
+      assert html =~ "Created #{length(Seeds.agent_names()) + 4}"
       assert has_element?(view, "#seed-result .badge", "agent @backend")
       assert has_element?(view, "#seed-result .badge", "team @bugfix-team")
       assert has_element?(view, "#seed-result .badge", "playbook bug-fix")
@@ -95,7 +95,7 @@ defmodule CanopyWeb.EnvironmentLiveTest do
       assert has_element?(
                view,
                "#seed-result",
-               "Nothing to add. All #{length(Seeds.agent_names()) + 3} starters already exist."
+               "Nothing to add. All #{length(Seeds.agent_names()) + 4} starters already exist."
              )
     end
 

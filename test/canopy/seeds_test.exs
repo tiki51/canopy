@@ -15,6 +15,8 @@ defmodule Canopy.SeedsTest do
     assert report.created ==
              Enum.map(Seeds.agent_names(), &%{kind: :agent, name: &1}) ++
                [
+                 # the personal assistant, after the starters
+                 %{kind: :agent, name: "pa"},
                  %{kind: :team, name: "bugfix-team"},
                  %{kind: :playbook, name: "bug-fix"},
                  %{kind: :playbook, name: "feature-build"}
@@ -26,7 +28,9 @@ defmodule Canopy.SeedsTest do
     assert report.settings == %{opencode_url: Settings.get().opencode_url}
     assert %{id: _, display_name: _} = report.user
 
-    assert Enum.map(Agents.list(), & &1.name) == [
+    {[%{name: "pa"}], starters} = Enum.split_with(Agents.list(), &(&1.kind == "assistant"))
+
+    assert Enum.map(starters, & &1.name) == [
              "backend",
              "copywriter",
              "designer",
@@ -42,10 +46,10 @@ defmodule Canopy.SeedsTest do
              "test"
            ]
 
-    assert Enum.sort(Seeds.agent_names()) == Enum.map(Agents.list(), & &1.name)
+    assert Enum.sort(Seeds.agent_names()) == Enum.map(starters, & &1.name)
 
     # no engine or model of their own: they follow the defaults from Settings
-    assert Enum.all?(Agents.list(), &(is_nil(&1.engine) and is_nil(&1.model_id)))
+    assert Enum.all?(starters, &(is_nil(&1.engine) and is_nil(&1.model_id)))
 
     # a `plan` starter is read-only whichever engine is the default
     pm = Agents.get_by_name("product-manager")
@@ -79,7 +83,7 @@ defmodule Canopy.SeedsTest do
 
     assert {:ok, report} = Seeds.run()
     assert report.created == []
-    assert length(report.existing) == length(Seeds.agent_names()) + 3
+    assert length(report.existing) == length(Seeds.agent_names()) + 4
     assert report.cost_auditor == {:unchanged, "custom-auditor"}
 
     assert Agents.get_by_name("backend").role == "Customized role"
@@ -104,10 +108,10 @@ defmodule Canopy.SeedsTest do
     assert output =~ "created playbook feature-build\n"
     assert output =~ "assigned @finops as the cost auditor\n"
 
-    # agents in starter order, then the team, then the playbooks
+    # agents in starter order, the assistant, then the team, then the playbooks
     lines = String.split(output, "\n", trim: true)
     agent_lines = Enum.filter(lines, &String.starts_with?(&1, "created agent @"))
-    assert agent_lines == Enum.map(Seeds.agent_names(), &"created agent @#{&1}")
+    assert agent_lines == Enum.map(Seeds.agent_names() ++ ["pa"], &"created agent @#{&1}")
     assert List.last(lines) == "assigned @finops as the cost auditor"
 
     output = capture_io(fn -> Seeds.print(Seeds.run()) end)

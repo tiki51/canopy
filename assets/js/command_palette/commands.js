@@ -10,6 +10,7 @@
 //   {notify: true|false}          the desktop notifications master switch
 //   {archive: channelId}          Nav's archive_channel, with the Undo toast
 //   {sectionStep: true}           asks which section to move the channel to
+//   {assistant: true}             opens the assistant's window on a new session
 //
 // `ctx`: {path, paused, channel: {id, kind, archived, section} | null, repoId,
 // repos: [{id, name}], sections: [{id, name}] (the open channel's project),
@@ -39,6 +40,7 @@ const STATIC = [
     when: ctx => ctx.path !== path,
     action: {navigate: path},
   })),
+  {id: "ask-assistant", label: "Ask the assistant (⌘J)", keywords: ["pa", "assistant", "chat", "help", "parrot"], action: {assistant: true}},
   {id: "new-channel", label: "New channel", keywords: ["create"], action: {navigate: "/channels/new"}},
   {id: "new-dm", label: "New direct message…", keywords: ["create", "dm", "message"], action: {dmPicker: true}},
   {id: "new-agent", label: "New agent", keywords: ["create"], action: {navigate: "/agents/new"}},

@@ -18,9 +18,15 @@ defmodule Canopy.MCP.Tools.ChannelsList do
   @impl true
   def execute(params, frame) do
     Tool.run(params, frame, fn ctx, _params ->
+      # the personal assistant reaches every channel in every project (not
+      # its own chats, nor DMs)
       channels =
-        Channels.list()
-        |> Enum.filter(fn channel -> Enum.any?(channel.agents, &(&1.id == ctx.agent.id)) end)
+        if ctx.agent.kind == "assistant",
+          do: Enum.filter(Channels.list(), &(&1.kind == "channel")),
+          else:
+            Enum.filter(Channels.list(), fn channel ->
+              Enum.any?(channel.agents, &(&1.id == ctx.agent.id))
+            end)
 
       lines = Enum.map(channels, &line(&1, ctx))
 

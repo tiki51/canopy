@@ -33,26 +33,87 @@ defmodule Canopy.MCP.Tools.PlaybookStart do
 
     field :assign, :string,
       description: "Role overrides, comma separated: \"fix=@fullstack, test=@qa\"."
+
+    field :coordinator, :string,
+      description:
+        "The personal assistant only (required from it): the agent that coordinates the run."
+
+    field :channel, :string,
+      description:
+        "The personal assistant only: the existing channel to run it in (name, project/name or id), unless channel_name opens a new one."
   end
 
   @impl true
   def execute(params, frame) do
-    Tool.run(params, frame, fn ctx, params ->
-      with {:ok, playbook} <- find(Map.get(params, :name)),
-           {:ok, run, new?} <-
-             Runs.start(%{
-               playbook: playbook,
-               channel: ctx.channel,
-               coordinator: ctx.agent,
-               started_by_agent_id: ctx.agent.id,
-               brief: Map.get(params, :brief),
-               channel_name: Tool.blank_to_nil(Map.get(params, :channel_name)),
-               section: Tool.blank_to_nil(Map.get(params, :section)),
-               assign: Tool.blank_to_nil(Map.get(params, :assign))
-             }) do
-        {:ok, reply(run, new?, Tool.blank_to_nil(Map.get(params, :section)))}
-      end
+    Tool.run(params, frame, fn
+      %{agent: %{kind: "assistant"}} = ctx, params -> assistant_start(ctx, params)
+      ctx, params -> start(ctx, params)
     end)
+  end
+
+  # From the personal assistant: always a confirm card, and someone else
+  # coordinates (it never coordinates a run itself).
+  defp assistant_start(ctx, params) do
+    channel_name = Tool.blank_to_nil(Map.get(params, :channel_name))
+
+    with {:ok, playbook} <- find(Map.get(params, :name)),
+         {:ok, coordinator} <- coordinator(Map.get(params, :coordinator)),
+         {:ok, channel} <- target(ctx, Map.get(params, :channel), channel_name) do
+      where = if channel_name, do: "a new channel ##{channel_name}", else: "##{channel.name}"
+
+      Tool.pa_confirm(ctx, %{
+        action: "playbook_start",
+        args: %{
+          "playbook_id" => playbook.id,
+          "channel_id" => channel.id,
+          "coordinator_id" => coordinator.id,
+          "brief" => Tool.blank_to_nil(Map.get(params, :brief)),
+          "channel_name" => channel_name,
+          "assign" => Tool.blank_to_nil(Map.get(params, :assign))
+        },
+        title: "Start #{playbook.name} in #{where}, coordinated by @#{coordinator.name}?",
+        body: Tool.blank_to_nil(Map.get(params, :brief)),
+        confirm_label: "Start",
+        href: Canopy.Assistant.Actions.channel_href(channel)
+      })
+    end
+  end
+
+  defp coordinator(ref) do
+    case Tool.blank_to_nil(ref) do
+      nil ->
+        {:error, "name a coordinator: you never coordinate a run yourself"}
+
+      ref ->
+        with {:ok, agent} <- Tool.resolve_agent(ref, "coordinate") do
+          cond do
+            agent.kind == "assistant" -> {:error, "you never coordinate a run yourself"}
+            not agent.active -> {:error, "@#{agent.name} is deactivated"}
+            true -> {:ok, agent}
+          end
+        end
+    end
+  end
+
+  defp target(ctx, nil, name) when is_binary(name), do: {:ok, ctx.channel}
+  defp target(_ctx, nil, nil), do: {:error, "name the channel to run it in, or a channel_name"}
+  defp target(ctx, ref, _name), do: Tool.resolve_channel(ctx, ref, reach: true)
+
+  defp start(ctx, params) do
+    with {:ok, playbook} <- find(Map.get(params, :name)),
+         {:ok, run, new?} <-
+           Runs.start(%{
+             playbook: playbook,
+             channel: ctx.channel,
+             coordinator: ctx.agent,
+             started_by_agent_id: ctx.agent.id,
+             brief: Map.get(params, :brief),
+             channel_name: Tool.blank_to_nil(Map.get(params, :channel_name)),
+             section: Tool.blank_to_nil(Map.get(params, :section)),
+             assign: Tool.blank_to_nil(Map.get(params, :assign))
+           }) do
+      {:ok, reply(run, new?, Tool.blank_to_nil(Map.get(params, :section)))}
+    end
   end
 
   defp find(name) do

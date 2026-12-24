@@ -30,6 +30,8 @@ defmodule Canopy.Timeline.Event do
     playbook_approval_requested playbook_approval_resolved playbook_completed playbook_cancelled
     playbook_coordinator_changed playbook_coordinator_kept playbook_stalled
     engine_fallback engine_paused engine_wake_dropped engine_resumed
+    assistant_confirm_requested assistant_confirm_resolved assistant_change assistant_decided
+    pa_mode_changed channel_renamed
   )
 
   schema "timeline_events" do

@@ -30,11 +30,21 @@ defmodule Canopy.MCP.Tools.DmStart do
     Tool.run(params, frame, fn ctx, params ->
       with {:ok, others} <- Tool.resolve_agents(Map.get(params, :agents), except: ctx.agent.id),
            {:ok, repository} <- Tool.resolve_repository(ctx, Map.get(params, :repository)),
-           {:ok, dm} <- Channels.ensure_dm(repository.id, [ctx.agent | others]),
+           {:ok, dm} <- dm(repository, [ctx.agent | others]),
            {:ok, message_id} <- maybe_post(dm, ctx, Tool.blank_to_nil(Map.get(params, :text))) do
         {:ok, describe(dm, message_id)}
       end
     end)
+  end
+
+  defp dm(repository, agents) do
+    case Channels.ensure_dm(repository.id, agents) do
+      {:error, :assistant} ->
+        {:error, "the personal assistant has no DM; the user talks to it in its own window"}
+
+      other ->
+        other
+    end
   end
 
   defp maybe_post(_dm, _ctx, nil), do: {:ok, nil}

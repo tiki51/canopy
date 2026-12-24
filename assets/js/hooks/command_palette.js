@@ -27,7 +27,7 @@ const MODES = {
   "/": {chip: "/ slash", placeholder: "Start a slash command…"},
 }
 const PLACEHOLDER = "Jump to a channel, agent, file or command…"
-const LIMITS = {channels: 5, dms: 5, agents: 5, repos: 3, files: 5, commands: 6}
+const LIMITS = {channels: 5, dms: 5, agents: 5, repos: 3, files: 5, sessions: 5, commands: 6}
 const MODE_LIMIT = 30
 
 const ROW_CLASS =
@@ -48,6 +48,7 @@ const CommandPalette = {
     this.rows = []
     this.active = 0
     this.files = []
+    this.sessions = []
     this.fileSeq = 0
 
     this.el.addEventListener("cmdk:toggle", () => (this.dialog.open ? this.close() : this.open()))
@@ -197,6 +198,7 @@ const CommandPalette = {
     this.mode = null
     this.step = null
     this.files = []
+    this.sessions = []
     this.fileSeq++
     this.input.value = ""
     this.active = 0
@@ -287,6 +289,7 @@ const CommandPalette = {
         ["Agents", of("agent", "team"), LIMITS.agents],
         ["Repositories", of("repo"), LIMITS.repos],
         ["Files", this.files.map(fileEntry), LIMITS.files],
+        ["Assistant", this.sessions.map(sessionEntry), LIMITS.sessions],
         ["Commands", this.commandEntries(), LIMITS.commands],
       ],
       "#": [["Channels", of("channel"), MODE_LIMIT]],
@@ -450,6 +453,14 @@ const CommandPalette = {
         }
         return {...entry, enter: open, alt: attach, hints: ["↵ open", channel && !channel.archived ? "⇧↵ attach" : "⇧↵ in Files"]}
       }
+      case "pa": {
+        // a chat with the assistant opens in its window, wherever you are
+        const open = () => {
+          this.close()
+          window.dispatchEvent(new CustomEvent("canopy:pa-open", {detail: {id: entry.id}}))
+        }
+        return {...entry, enter: open, hints: ["↵ open"]}
+      }
       case "command":
         return {...entry, enter: () => this.run(entry.command), hints: ["↵ run"]}
       case "search":
@@ -478,6 +489,7 @@ const CommandPalette = {
     else if (action.push) this.pushEvent(action.push, action.payload || {}, () => {})
     else if (action.dmPicker) this.pushEventTo("#dm-picker-component", "open_picker", {}, () => {})
     else if (action.theme) this.setTheme(action.theme)
+    else if (action.assistant) window.dispatchEvent(new CustomEvent("canopy:pa-open"))
     else if ("notify" in action) this.setNotify(action.notify)
     else if (action.archive) {
       markKeyboardArchive()
@@ -558,8 +570,9 @@ const CommandPalette = {
     const seq = ++this.fileSeq
     const q = this.input.value.trim()
     if (this.step || this.mode || q.length < 2) {
-      if (this.files.length > 0) {
+      if (this.files.length > 0 || this.sessions.length > 0) {
         this.files = []
+        this.sessions = []
         this.render(true)
       }
       return
@@ -568,6 +581,12 @@ const CommandPalette = {
       this.pushEvent("cmdk:files", {q, seq}, reply => {
         if (!reply || reply.seq !== seq || !this.dialog.open) return
         this.files = reply.files || []
+        this.render(true)
+      })
+      // the assistant's chats, by title or text (Canopy.Assistant.list_sessions/1)
+      this.pushEvent("cmdk:pa", {q, seq}, reply => {
+        if (!reply || reply.seq !== seq || !this.dialog.open) return
+        this.sessions = (reply.sessions || []).map(session => ({...session, q}))
         this.render(true)
       })
     }, 120)
@@ -625,7 +644,15 @@ const CommandPalette = {
     glyph.setAttribute("aria-hidden", "true")
     glyph.className = "flex w-4 shrink-0 justify-center text-base-content/50 group-aria-selected:text-primary/70"
     const icon = ICONS[row.kind]
-    if (icon) {
+    if (row.kind === "pa") {
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg")
+      svg.setAttribute("viewBox", "0 0 48 48")
+      svg.setAttribute("class", "size-4 rounded-full")
+      const use = document.createElementNS("http://www.w3.org/2000/svg", "use")
+      use.setAttribute("href", "#pa-mark-2")
+      svg.appendChild(use)
+      glyph.appendChild(svg)
+    } else if (icon) {
       const span = document.createElement("span")
       span.className = `${icon} size-4`
       glyph.appendChild(span)
@@ -780,6 +807,20 @@ function fileEntry(file) {
   return {key: `file:${file.id}`, kind: "file", id: file.id, file, fields: [file.filename]}
 }
 
+// The server already matched the query inside the chat (title or any
+// message), so the query it answered is a field too: a session found by its
+// body still ranks, below one whose title matches.
+function sessionEntry(session) {
+  return {
+    key: `pa:${session.id}`,
+    kind: "pa",
+    id: session.id,
+    name: session.title,
+    sub: session.last_line,
+    fields: [session.title, session.last_line || "", session.q || ""],
+  }
+}
+
 function rowLabel(row) {
   switch (row.kind) {
     case "agent":
@@ -812,6 +853,8 @@ function rowSub(row) {
       return [row.file.kind, row.file.size_label].filter(Boolean).join(" · ")
     case "slash":
       return row.command.summary
+    case "pa":
+      return row.sub
   }
   return null
 }

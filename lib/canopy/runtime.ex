@@ -47,6 +47,10 @@ defmodule Canopy.Runtime do
     * `:interrupt` — whether an agent the message mentions that is working
       reads it after its current step (default: the setting; see
       `Canopy.Messages.post_user_message/4`)
+    * `:screen` — in an assistant chat, the screen the user sent with the
+      message (`Canopy.Assistant.Screen.normalize/1`); its snapshot is stored
+      on the message event (`"screen"`) and the router appends it to the
+      assistant's wake
   """
   def post_user_message(channel_id, body, opts \\ []) do
     if Channels.archived?(Channels.get!(channel_id)) do
@@ -64,6 +68,14 @@ defmodule Canopy.Runtime do
   end
 
   defp post_in_channel(channel_id, body, opts) do
+    {screen, opts} = Keyword.pop(opts, :screen)
+
+    opts =
+      case Canopy.Assistant.Screen.snapshot(screen) do
+        nil -> opts
+        snapshot -> Keyword.put(opts, :extra_payload, %{"screen" => snapshot})
+      end
+
     attachments? = Keyword.get(opts, :attachments, []) != []
     {thread_id, opts} = Keyword.pop(opts, :thread_id)
     {to_channel, opts} = Keyword.pop(opts, :to_channel, false)
@@ -200,6 +212,9 @@ defmodule Canopy.Runtime do
   defp invitable(%{kind: "dm"}),
     do: {:error, "a DM keeps its agents; start a new one to add someone"}
 
+  defp invitable(%{kind: "pa"}),
+    do: {:error, "an assistant chat is just you and the assistant"}
+
   defp invitable(_channel), do: :ok
 
   defp active_agent_named(name) do
@@ -211,7 +226,7 @@ defmodule Canopy.Runtime do
   end
 
   defp join(channel, agent) do
-    case Channels.add_agent(channel, agent) do
+    case Channels.add_agent(channel, agent, by: "user") do
       {:ok, :already_member} -> {:error, "@#{agent.name} is already in ##{channel.name}"}
       {:ok, membership} -> {:ok, membership}
       {:error, reason} -> {:error, "could not add @#{agent.name}: #{inspect(reason)}"}
@@ -333,9 +348,9 @@ defmodule Canopy.Runtime do
   Answers an agent's question. `outcome` is `{:answered, answers}` with one list
   of chosen option labels per question, in question order, or `:rejected`.
   """
-  def respond_question(channel_id, question_request_id, outcome) do
+  def respond_question(channel_id, question_request_id, outcome, opts \\ []) do
     {:ok, pid} = ensure_channel(channel_id)
-    ChannelServer.respond_question(pid, question_request_id, outcome)
+    ChannelServer.respond_question(pid, question_request_id, outcome, opts[:by] || "user")
   end
 
   @doc "Moves a DM to another repository; agents continue there on their next turn."
@@ -500,6 +515,51 @@ defmodule Canopy.Runtime do
   def wake_scheduled(channel_id, agent_id, text, trigger \\ "scheduled") do
     {:ok, pid} = ensure_channel(channel_id)
     ChannelServer.wake(pid, agent_id, text, trigger: trigger)
+  end
+
+  @doc """
+  Wakes the personal assistant in a channel (its chat after a confirm card,
+  say). Options as for `wake_playbook/4`; the trigger defaults to "user".
+  """
+  def wake_assistant(channel_id, agent_id, text, opts \\ []) do
+    with {:ok, pid} <- ensure_channel(channel_id) do
+      ChannelServer.wake(pid, agent_id, text, Keyword.put_new(opts, :trigger, "user"))
+    end
+  end
+
+  @doc """
+  The session's turn in flight in a channel, `%{trigger, pa_refs,
+  pa_reply?}` (see `ChannelServer.turn_info/2`), or nil.
+  """
+  def turn_info(channel_id, session_id) do
+    case Supervisor.whereis(channel_id) do
+      nil -> nil
+      pid -> ChannelServer.turn_info(pid, session_id)
+    end
+  catch
+    :exit, _ -> nil
+  end
+
+  # Tests stand a turn in (app env `:turn_trigger_hook`, a 2-arity fun
+  # returning its trigger, or a map as `turn_info/2` returns; refs nil means
+  # any); the seam is compiled only where config `:turn_trigger_hook?` is set
+  # (config/test.exs).
+  if Application.compile_env(:canopy, :turn_trigger_hook?, false) do
+    defoverridable turn_info: 2
+
+    def turn_info(channel_id, session_id) do
+      case Application.get_env(:canopy, :turn_trigger_hook) do
+        hook when is_function(hook, 2) ->
+          case hook.(channel_id, session_id) do
+            %{} = info -> Map.merge(%{trigger: nil, pa_refs: nil, pa_reply?: false}, info)
+            nil -> nil
+            trigger -> %{trigger: trigger, pa_refs: nil, pa_reply?: false}
+          end
+
+        nil ->
+          super(channel_id, session_id)
+      end
+    end
   end
 
   @doc """

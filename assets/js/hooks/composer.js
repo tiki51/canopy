@@ -160,8 +160,10 @@ const Composer = {
   },
 
   // Pasted files go straight to the upload config; text pastes are left to
-  // the browser.
+  // the browser. A composer without uploads (data-upload="off", the
+  // assistant's) ignores the files and lets the text through.
   onPaste(e) {
+    if (this.el.dataset.upload === "off") return
     const files = pastedFiles(e)
     if (files.length === 0) return
     e.preventDefault()

@@ -47,7 +47,7 @@ defmodule Canopy.MCP.Tools.DocumentsList do
   defp channel_filter(_ctx, nil), do: {:ok, nil}
 
   defp channel_filter(ctx, value) do
-    with {:ok, channel} <- Tool.resolve_channel(ctx, value), do: {:ok, channel.id}
+    with {:ok, channel} <- Tool.resolve_channel(ctx, value, reach: true), do: {:ok, channel.id}
   end
 
   defp kind_filter(nil), do: {:ok, nil}

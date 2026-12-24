@@ -74,12 +74,35 @@ defmodule Canopy.QuestionRequests do
       agent_id: agent_id_of(r),
       event_type: "question_requested",
       ref_id: r.id,
-      payload: %{
-        "headers" => headers(r),
-        "opencode_question_id" => r.opencode_question_id
-      }
+      payload:
+        %{
+          "headers" => headers(r),
+          "opencode_question_id" => r.opencode_question_id
+        }
+        # the personal assistant never answers a secret: the router reads this,
+        # and otherwise builds its decision prompt from the asks
+        |> then(
+          &if secret?(r), do: Map.put(&1, "secret", true), else: Map.put(&1, "asks", asks(r))
+        )
     }
   end
+
+  defp asks(%QuestionRequest{questions: questions}) do
+    Enum.map(questions, fn q ->
+      %{
+        "header" => q["header"],
+        "question" => q["question"],
+        "options" => q["options"] |> List.wrap() |> Enum.map(&option_label/1)
+      }
+    end)
+  end
+
+  defp option_label(%{"label" => label}), do: label
+  defp option_label(label) when is_binary(label), do: label
+  defp option_label(other), do: inspect(other)
+
+  defp secret?(%QuestionRequest{questions: questions}),
+    do: Enum.any?(questions, &(&1["secret"] == true))
 
   @doc """
   Resolves a pending question. `{:answered, answers}` carries one list of chosen
@@ -113,11 +136,18 @@ defmodule Canopy.QuestionRequests do
             "answers" => r.answers,
             "by" => opts[:by]
           }
+          # the personal assistant's footer: "by" => "assistant", "answered_by",
+          # "pa_decision_id", "pa_reason"
+          |> Map.merge(if(is_map(opts[:by]), do: opts[:by], else: %{}))
           |> put_present("delivered", opts[:delivered])
           |> put_present("message_id", opts[:message_id])
       }
     end)
     |> commit()
+    |> tap(fn
+      {:ok, r} -> Canopy.Assistant.Decisions.card_closed(r.id)
+      _ -> :ok
+    end)
   end
 
   @doc """

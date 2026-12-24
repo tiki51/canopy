@@ -61,9 +61,14 @@ defmodule Canopy.Channels do
   channel's `section` is the resolved struct, whose `created?` says whether
   it is new. A bad section name comes back as an error on `:section` of the
   `%Channel{}` changeset, checked before anything is written.
+
+  `:by` says who adds the members: "user", an agent id, or nil (the system).
+  The personal assistant joins only when `by` is "user" or its own id, and
+  owns only its own chats (`kind: "pa"`).
   """
   def create(attrs) when is_map(attrs) do
     attrs = Map.new(attrs, fn {k, v} -> {to_atom_key(k), v} end)
+    by = attrs[:by]
 
     teams =
       attrs
@@ -83,7 +88,9 @@ defmodule Canopy.Channels do
       |> Enum.reject(&is_nil/1)
       |> Enum.uniq()
 
-    changeset = attrs |> new_channel_changeset() |> check_section(attrs)
+    changeset =
+      attrs |> new_channel_changeset() |> check_section(attrs) |> check_assistant_owner()
+
     section_name = section_name(attrs)
 
     Multi.new()
@@ -105,7 +112,7 @@ defmodule Canopy.Channels do
     |> Multi.run(:memberships, fn _repo, %{channel: channel} ->
       with {:ok, _} <- check_agents_exist(member_ids) do
         Enum.reduce_while(member_ids, {:ok, []}, fn agent_id, {:ok, acc} ->
-          case insert_membership(channel.id, agent_id) do
+          case insert_membership(channel.id, agent_id, by) do
             {:ok, membership} -> {:cont, {:ok, [membership | acc]}}
             {:error, changeset} -> {:halt, {:error, changeset}}
           end
@@ -130,6 +137,16 @@ defmodule Canopy.Channels do
       name when is_binary(name) -> Section.normalize_name(name)
       _ -> nil
     end
+  end
+
+  # Only an assistant chat may be owned by the personal assistant.
+  defp check_assistant_owner(changeset) do
+    owner = Ecto.Changeset.get_field(changeset, :owner_agent_id)
+    kind = Ecto.Changeset.get_field(changeset, :kind)
+
+    if owner && kind != "pa" && Agents.assistant?(owner),
+      do: Ecto.Changeset.add_error(changeset, :owner_agent_id, "can't be the personal assistant"),
+      else: changeset
   end
 
   # Checks the section before the transaction, so a bad name is an error on
@@ -240,6 +257,13 @@ defmodule Canopy.Channels do
   def ensure_dm(repository_id, %Agent{} = agent), do: ensure_dm(repository_id, [agent])
 
   def ensure_dm(repository_id, [%Agent{} | _] = agents) do
+    # the personal assistant has no DM: its chats live in the assistant window
+    if Enum.any?(agents, &(&1.kind == "assistant")),
+      do: {:error, :assistant},
+      else: do_ensure_dm(repository_id, agents)
+  end
+
+  defp do_ensure_dm(repository_id, agents) do
     agents = Enum.uniq_by(agents, & &1.id)
     wanted = agents |> Enum.map(& &1.id) |> Enum.sort()
 
@@ -344,6 +368,10 @@ defmodule Canopy.Channels do
   @doc "True for a direct-message channel."
   def dm?(%Channel{kind: "dm"}), do: true
   def dm?(_), do: false
+
+  @doc "True for an assistant chat (`kind: \"pa\"`)."
+  def pa?(%Channel{kind: "pa"}), do: true
+  def pa?(_), do: false
 
   @doc "The repository id of a channel, or nil when it does not exist."
   def repository_id(id) when is_binary(id),
@@ -584,9 +612,137 @@ defmodule Canopy.Channels do
         "open" -> Canopy.Schedules.resume_for_channel(channel.id)
       end
 
+      # an archived channel's held asks leave the assistant's count
+      Canopy.Assistant.Decisions.channel_changed(channel.id)
       notify()
       {:ok, Repo.preload(channel, @preloads, force: true)}
     end
+  end
+
+  @doc """
+  Renames a channel and records the visible `channel_renamed` line,
+  `%{"from", "to", "by"}`; `by` is "user" or an agent id. The same name
+  records nothing. Broadcasts `{:channels, :changed}`.
+  """
+  def rename(%Channel{} = channel, name, by) when is_binary(name) and is_binary(by) do
+    changeset = Channel.changeset(channel, %{name: name})
+
+    cond do
+      not changeset.valid? ->
+        {:error, changeset}
+
+      not Map.has_key?(changeset.changes, :name) ->
+        {:ok, Repo.preload(channel, @preloads)}
+
+      true ->
+        Multi.new()
+        |> Multi.update(:channel, changeset)
+        |> Timeline.multi_record(:event, fn %{channel: updated} ->
+          %{
+            channel_id: channel.id,
+            agent_id: if(by == "user", do: nil, else: by),
+            event_type: "channel_renamed",
+            ref_id: channel.id,
+            payload: %{"from" => channel.name, "to" => updated.name, "by" => by}
+          }
+        end)
+        |> Repo.transaction()
+        |> case do
+          {:ok, %{channel: updated, event: event}} ->
+            Timeline.broadcast(event)
+            notify()
+            {:ok, Repo.preload(updated, @preloads, force: true)}
+
+          {:error, _step, changeset, _changes} ->
+            {:error, changeset}
+        end
+    end
+  end
+
+  @doc """
+  Sets whether the personal assistant answers for the user in a channel:
+  "off", "safe" or "all". The user only; only for `kind: "channel"`. Safe or
+  All adds the assistant (`added_by: "user"`) when it isn't a member; Off
+  keeps the membership. Records `pa_mode_changed` `%{"mode", "by" => "user"}`
+  and broadcasts `{:channels, :changed}`. The same mode records nothing.
+  """
+  def set_pa_mode(%Channel{} = channel, mode) do
+    current = Repo.get!(Channel, channel.id)
+
+    changeset =
+      current
+      |> Ecto.Changeset.change(pa_mode: mode)
+      |> Ecto.Changeset.validate_inclusion(:pa_mode, Channel.pa_modes())
+      |> then(fn cs ->
+        if current.kind == "channel",
+          do: cs,
+          else: Ecto.Changeset.add_error(cs, :pa_mode, "is only for channels")
+      end)
+
+    cond do
+      not changeset.valid? ->
+        {:error, changeset}
+
+      current.pa_mode == mode ->
+        {:ok, Repo.preload(current, @preloads)}
+
+      true ->
+        pa = if mode in ["safe", "all"], do: Canopy.Assistant.agent()
+
+        Multi.new()
+        |> Multi.update(:channel, changeset)
+        |> Multi.run(:membership, fn _repo, _ ->
+          if pa && not member?(channel.id, pa.id) do
+            with {:ok, row} <- insert_membership(channel.id, pa.id, "user"),
+                 {:ok, event} <-
+                   %Timeline.Event{}
+                   |> Timeline.Event.changeset(%{
+                     channel_id: channel.id,
+                     agent_id: pa.id,
+                     event_type: "member_added",
+                     ref_id: pa.id,
+                     payload: %{"agent_id" => pa.id}
+                   })
+                   |> Repo.insert() do
+              {:ok, {row, event}}
+            end
+          else
+            {:ok, nil}
+          end
+        end)
+        |> Timeline.multi_record(:event, %{
+          channel_id: channel.id,
+          event_type: "pa_mode_changed",
+          ref_id: channel.id,
+          payload: %{"mode" => mode, "by" => "user"}
+        })
+        |> Repo.transaction()
+        |> case do
+          {:ok, %{channel: updated, event: event, membership: membership}} ->
+            with {_row, added} <- membership, do: Timeline.broadcast(added)
+            Timeline.broadcast(event)
+            notify()
+            {:ok, Repo.preload(updated, @preloads, force: true)}
+
+          {:error, _step, changeset, _changes} ->
+            {:error, changeset}
+        end
+    end
+  end
+
+  @doc """
+  Who added each member: `%{agent_id => "user" | agent_id | nil}` (nil for
+  rows from before this was kept, and system adds).
+  """
+  def added_by(channel) do
+    channel_id = id_of(channel)
+
+    Repo.all(
+      from m in ChannelAgent,
+        where: m.channel_id == ^channel_id,
+        select: {m.agent_id, m.added_by}
+    )
+    |> Map.new()
   end
 
   def update(%Channel{} = channel, attrs) do
@@ -600,9 +756,11 @@ defmodule Canopy.Channels do
 
   @doc """
   Adds an agent to a channel and records `member_added` on the timeline.
-  Idempotent: adding a member again records nothing.
+  Idempotent: adding a member again records nothing. `by:` is "user", the
+  adding agent's id, or nil (the system); the personal assistant is refused
+  unless `by` is "user" or its own id.
   """
-  def add_agent(channel, agent) do
+  def add_agent(channel, agent, opts \\ []) do
     channel_id = id_of(channel)
     agent_id = id_of(agent)
 
@@ -610,7 +768,7 @@ defmodule Canopy.Channels do
       if member?(channel_id, agent_id) do
         {:ok, :already_member}
       else
-        with {:ok, membership} <- insert_membership(channel_id, agent_id) do
+        with {:ok, membership} <- insert_membership(channel_id, agent_id, opts[:by]) do
           record_membership(channel_id, agent_id, "member_added")
           {:ok, membership}
         end
@@ -621,25 +779,68 @@ defmodule Canopy.Channels do
   @doc """
   Removes an agent from a channel and records `member_removed`. The owner cannot
   be removed; hand the task off first. Returns the number of rows removed.
+
+  Removing the personal assistant also turns the channel's `pa_mode` off in
+  the same transaction and records `pa_mode_changed` with `"by"` the remover:
+  `by:` "user" (the default) or the removing agent's id.
   """
-  def remove_agent(channel, agent) do
+  def remove_agent(channel, agent, opts \\ []) do
     channel_id = id_of(channel)
     agent_id = id_of(agent)
+    by = opts[:by] || "user"
 
     if owner_id(channel) == agent_id do
       {:error, :owner}
     else
-      {count, _} =
-        Repo.delete_all(
-          from m in ChannelAgent, where: m.channel_id == ^channel_id and m.agent_id == ^agent_id
-        )
+      pa_off? =
+        Agents.assistant?(agent_id) and
+          Repo.exists?(from c in Channel, where: c.id == ^channel_id and c.pa_mode != "off")
 
-      if count > 0 do
-        record_membership(channel_id, agent_id, "member_removed")
-        Canopy.Locks.release_agent_in_channel(channel_id, agent_id, "removed from the channel")
+      Multi.new()
+      |> Multi.delete_all(
+        :removed,
+        from(m in ChannelAgent, where: m.channel_id == ^channel_id and m.agent_id == ^agent_id)
+      )
+      |> Multi.run(:pa_off, fn repo, %{removed: {count, _}} ->
+        if count > 0 and pa_off? do
+          repo.update_all(from(c in Channel, where: c.id == ^channel_id), set: [pa_mode: "off"])
+
+          %Timeline.Event{}
+          |> Timeline.Event.changeset(%{
+            channel_id: channel_id,
+            agent_id: if(by == "user", do: nil, else: by),
+            event_type: "pa_mode_changed",
+            ref_id: channel_id,
+            payload: %{"mode" => "off", "by" => by}
+          })
+          |> repo.insert()
+        else
+          {:ok, nil}
+        end
+      end)
+      |> Repo.transaction()
+      |> case do
+        {:ok, %{removed: {count, _}, pa_off: pa_event}} ->
+          if count > 0 do
+            record_membership(channel_id, agent_id, "member_removed")
+
+            Canopy.Locks.release_agent_in_channel(
+              channel_id,
+              agent_id,
+              "removed from the channel"
+            )
+          end
+
+          if pa_event do
+            Timeline.broadcast(pa_event)
+            notify()
+          end
+
+          {:ok, count}
+
+        {:error, _step, reason, _} ->
+          {:error, reason}
       end
-
-      {:ok, count}
     end
   end
 
@@ -762,27 +963,39 @@ defmodule Canopy.Channels do
     new_owner_id = if is_nil(agent), do: nil, else: id_of(agent)
     previous_owner_id = channel.owner_agent_id
 
-    if new_owner_id == previous_owner_id do
-      {:ok, Repo.preload(channel, @preloads)}
-    else
-      Multi.new()
-      |> Multi.update(:channel, Channel.changeset(channel, %{owner_agent_id: new_owner_id}))
-      |> Timeline.multi_record(:event, %{
-        channel_id: channel.id,
-        agent_id: new_owner_id,
-        event_type: "owner_changed",
-        ref_id: channel.id,
-        payload: %{"from_agent_id" => previous_owner_id, "to_agent_id" => new_owner_id}
-      })
-      |> Repo.transaction()
-      |> case do
-        {:ok, %{channel: channel, event: event}} ->
-          Timeline.broadcast(event)
-          {:ok, Repo.preload(channel, @preloads, force: true)}
+    cond do
+      new_owner_id == previous_owner_id ->
+        {:ok, Repo.preload(channel, @preloads)}
 
-        {:error, _step, changeset, _} ->
-          {:error, changeset}
-      end
+      new_owner_id && channel.kind != "pa" && Agents.assistant?(new_owner_id) ->
+        {:error,
+         channel
+         |> Channel.changeset(%{})
+         |> Ecto.Changeset.add_error(:owner_agent_id, "can't be the personal assistant")}
+
+      true ->
+        do_set_owner(channel, new_owner_id, previous_owner_id)
+    end
+  end
+
+  defp do_set_owner(channel, new_owner_id, previous_owner_id) do
+    Multi.new()
+    |> Multi.update(:channel, Channel.changeset(channel, %{owner_agent_id: new_owner_id}))
+    |> Timeline.multi_record(:event, %{
+      channel_id: channel.id,
+      agent_id: new_owner_id,
+      event_type: "owner_changed",
+      ref_id: channel.id,
+      payload: %{"from_agent_id" => previous_owner_id, "to_agent_id" => new_owner_id}
+    })
+    |> Repo.transaction()
+    |> case do
+      {:ok, %{channel: channel, event: event}} ->
+        Timeline.broadcast(event)
+        {:ok, Repo.preload(channel, @preloads, force: true)}
+
+      {:error, _step, changeset, _} ->
+        {:error, changeset}
     end
   end
 
@@ -807,10 +1020,21 @@ defmodule Canopy.Channels do
     end
   end
 
-  defp insert_membership(channel_id, agent_id) do
-    %ChannelAgent{}
-    |> ChannelAgent.changeset(%{channel_id: channel_id, agent_id: agent_id})
-    |> Repo.insert(on_conflict: :nothing, conflict_target: [:channel_id, :agent_id])
+  # The personal assistant joins only when the user adds it, or it adds itself.
+  defp insert_membership(channel_id, agent_id, by) do
+    changeset =
+      ChannelAgent.changeset(%ChannelAgent{}, %{
+        channel_id: channel_id,
+        agent_id: agent_id,
+        added_by: by
+      })
+
+    if by not in ["user", agent_id] and Agents.assistant?(agent_id) do
+      {:error,
+       Ecto.Changeset.add_error(changeset, :agent_id, "@pa can only be added by the user")}
+    else
+      Repo.insert(changeset, on_conflict: :nothing, conflict_target: [:channel_id, :agent_id])
+    end
   end
 
   defp id_of(%{id: id}), do: id

@@ -4,7 +4,7 @@ defmodule Canopy.MCP.Tools.ChannelAddMembers do
   in; only the owner can remove them. A team brings its active members, as
   they are now. Each agent added is woken once, told to read the channel
   first. A DM's members are fixed (open another with `canopy_dm_start`
-  instead).
+  instead). Only the user adds the personal assistant (it may add itself).
   """
 
   use Anubis.Server.Component, type: :tool
@@ -23,10 +23,9 @@ defmodule Canopy.MCP.Tools.ChannelAddMembers do
   @impl true
   def execute(params, frame) do
     Tool.run(params, frame, fn ctx, params ->
-      with {:ok, channel} <- Tool.resolve_channel(ctx, Map.get(params, :channel)),
+      with {:ok, channel} <- Tool.resolve_channel(ctx, Map.get(params, :channel), reach: true),
            :ok <- not_dm(channel),
-           {:ok, agents, teams} <-
-             Tool.resolve_members(Map.get(params, :agents), except: ctx.agent.id),
+           {:ok, agents, teams} <- resolve(ctx, Map.get(params, :agents)),
            :ok <- non_empty(agents, teams) do
         # teams first, so an agent named on its own after its team reads as already there
         team_results =
@@ -37,19 +36,48 @@ defmodule Canopy.MCP.Tools.ChannelAddMembers do
 
         {added, already} =
           Enum.split_with(agents, fn agent ->
-            match?({:ok, %Channels.ChannelAgent{}}, Channels.add_agent(channel, agent))
+            match?(
+              {:ok, %Channels.ChannelAgent{}},
+              Channels.add_agent(channel, agent, by: ctx.agent.id)
+            )
           end)
 
         newcomers = Enum.flat_map(team_results, fn {_team, r} -> r.added end) ++ added
+        # the assistant adding itself isn't woken
+        newcomers = Enum.reject(newcomers, &(&1.id == ctx.agent.id))
         Runtime.wake_invited(channel.id, newcomers, ctx.agent)
+        receipts(ctx, channel, team_results, added)
 
         {:ok, describe(channel, team_results, added, already)}
       end
     end)
   end
 
+  # The assistant names itself too (it adds itself to a channel it reaches).
+  defp resolve(%{agent: %{kind: "assistant"} = pa}, agents),
+    do: Tool.resolve_members(agents, caller: pa.id)
+
+  defp resolve(ctx, agents), do: Tool.resolve_members(agents, except: ctx.agent.id)
+
+  defp receipts(ctx, channel, team_results, added) do
+    if Tool.pa_session?(ctx) do
+      newcomers = Enum.flat_map(team_results, fn {_team, r} -> r.added end) ++ added
+
+      Tool.pa_receipts(
+        ctx,
+        {:ok,
+         Enum.map(newcomers, fn agent ->
+           %{
+             "label" => "Added @#{agent.name} to ##{channel.name}",
+             "href" => Canopy.Assistant.Actions.channel_href(channel)
+           }
+         end)}
+      )
+    end
+  end
+
   defp not_dm(channel) do
-    if Channels.dm?(channel),
+    if Channels.dm?(channel) or Channels.pa?(channel),
       do: {:error, "##{channel.name} is a DM; open another with canopy_dm_start"},
       else: :ok
   end

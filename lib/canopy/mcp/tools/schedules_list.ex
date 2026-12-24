@@ -27,7 +27,7 @@ defmodule Canopy.MCP.Tools.SchedulesList do
   defp fetch(ctx, params) do
     case Tool.blank_to_nil(Map.get(params, :agent)) do
       nil ->
-        with {:ok, channel} <- Tool.resolve_channel(ctx, Map.get(params, :channel)) do
+        with {:ok, channel} <- Tool.resolve_channel(ctx, Map.get(params, :channel), reach: true) do
           {:ok, Schedules.list_for_channel(channel.id)}
         end
 

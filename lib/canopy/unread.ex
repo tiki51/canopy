@@ -41,10 +41,15 @@ defmodule Canopy.Unread do
   mentions the user when it contains `@` followed by their display name, in any
   case and as a whole name (`mentions?/2`, recorded on the message when it is
   posted).
+
+  Assistant chats (`kind: "pa"`) are left out: the assistant's bubble counts
+  them (`assistant_count/1`).
   """
   @spec summary(User.t()) :: summary
   def summary(%User{id: user_id}) do
     from(m in Canopy.Messages.Message,
+      join: c in Canopy.Channels.Channel,
+      on: c.id == m.channel_id and c.kind != "pa",
       left_join: r in ChannelRead,
       on: r.channel_id == m.channel_id and r.user_id == ^user_id,
       where: not is_nil(m.agent_id) and m.kind != "system",
@@ -73,6 +78,8 @@ defmodule Canopy.Unread do
     from(r in ThreadRead,
       join: m in Canopy.Messages.Message,
       on: m.thread_id == r.root_id,
+      join: c in Canopy.Channels.Channel,
+      on: c.id == m.channel_id and c.kind != "pa",
       where: r.user_id == ^user_id and r.following == true,
       where: not is_nil(m.agent_id) and m.kind != "system",
       where: is_nil(r.last_read_at) or m.inserted_at > r.last_read_at,
@@ -83,6 +90,24 @@ defmodule Canopy.Unread do
     |> Map.new(fn {root_id, channel_id, count} ->
       {root_id, %{channel_id: channel_id, count: count}}
     end)
+  end
+
+  @doc """
+  How many agent messages in the assistant chats (`kind: "pa"`) the user
+  hasn't read, counted as `summary/1` counts a channel.
+  """
+  def assistant_count(%User{id: user_id}) do
+    from(m in Canopy.Messages.Message,
+      join: c in Canopy.Channels.Channel,
+      on: c.id == m.channel_id and c.kind == "pa",
+      left_join: r in ChannelRead,
+      on: r.channel_id == m.channel_id and r.user_id == ^user_id,
+      where: not is_nil(m.agent_id) and m.kind != "system",
+      where: is_nil(r.last_read_at) or m.inserted_at > r.last_read_at,
+      where: is_nil(m.thread_id) or m.sent_to_channel or m.mentions_user,
+      select: count(m.id)
+    )
+    |> Repo.one()
   end
 
   @doc """

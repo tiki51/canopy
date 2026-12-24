@@ -24,7 +24,7 @@ defmodule Canopy.Environment.Clear do
   @kept ~w(settings users repositories schema_migrations oban_jobs oban_peers engine_pauses)
 
   # Children before their parents (foreign keys are deferred to the commit anyway).
-  @cleared ~w(message_attachments message_reactions message_reads thread_reads channel_reads
+  @cleared ~w(assistant_decisions assistant_confirmations message_attachments message_reactions message_reads thread_reads channel_reads
               search_entries timeline_events turn_activity_details permission_requests
               question_requests signoff_requests lock_claims routing_pauses watch_items engine_pause_agents schedules tasks
               delegations handoffs playbook_steps playbook_runs playbooks documents messages

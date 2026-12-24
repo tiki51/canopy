@@ -70,6 +70,9 @@ defmodule Canopy.Agents.Agent do
     # (`Canopy.Fallback`): nil follows Settings, "none" waits for the reset,
     # else "<engine>:<model>"
     field :fallback, :string
+    # "agent", or "assistant" for the one personal assistant. Not in
+    # `changeset/2`: only `Canopy.Assistant` sets it.
+    field :kind, :string, default: "agent"
 
     timestamps(type: :utc_datetime_usec)
   end
@@ -128,7 +131,16 @@ defmodule Canopy.Agents.Agent do
     |> validate_length(:role, max: 200)
     |> validate_length(:group, max: 40)
     |> Canopy.Teams.validate_name_free()
+    |> validate_assistant_active()
     |> unique_constraint(:name)
+  end
+
+  # The personal assistant can't be turned off: there is exactly one, and
+  # the assistant chat depends on it.
+  defp validate_assistant_active(changeset) do
+    if changeset.data.kind == "assistant" and get_field(changeset, :active) == false,
+      do: add_error(changeset, :active, "the personal assistant can't be deactivated"),
+      else: changeset
   end
 
   @doc """
