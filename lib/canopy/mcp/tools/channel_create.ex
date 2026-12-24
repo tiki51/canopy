@@ -57,8 +57,9 @@ defmodule Canopy.MCP.Tools.ChannelCreate do
     Tool.run(params, frame, fn ctx, params ->
       with {:ok, name} <- slug(Map.get(params, :name)),
            {:ok, repository} <- Tool.resolve_repository(ctx, Map.get(params, :repository)),
-           {:ok, others} <- Tool.resolve_agents(Map.get(params, :agents), except: ctx.agent.id),
+           {:ok, others} <- resolve(ctx, Map.get(params, :agents)),
            {:ok, channel} <- create(ctx, repository, name, params, others),
+           :ok <- receipt(ctx, channel),
            {:ok, message} <-
              maybe_post(channel, ctx, Tool.blank_to_nil(Map.get(params, :text))) do
         wake_invited(channel, ctx, others, message)
@@ -75,11 +76,50 @@ defmodule Canopy.MCP.Tools.ChannelCreate do
         section = section_note(channel.section)
 
         {:ok,
-         "created ##{channel.name} [#{channel.id}] in #{channel.repository.name}; you own it; members #{members}#{limit}#{brief}#{section}#{posted}. " <>
+         "created ##{channel.name} [#{channel.id}] in #{channel.repository.name}; #{owner_note(ctx, channel)}; members #{members}#{limit}#{brief}#{section}#{posted}. " <>
            "Post there with canopy_message_send channel: \"#{channel.name}\"."}
       end
     end)
   end
+
+  # The personal assistant names itself too, and never owns a channel: the
+  # first agent it names does.
+  defp resolve(%{agent: %{kind: "assistant"} = pa}, agents) do
+    with {:ok, others} <- Tool.resolve_agents(agents, caller: pa.id) do
+      case Enum.reject(others, &(&1.id == pa.id)) do
+        [] -> {:error, "name the agents to add; the first one owns the channel"}
+        _ -> {:ok, others}
+      end
+    end
+  end
+
+  defp resolve(ctx, agents), do: Tool.resolve_agents(agents, except: ctx.agent.id)
+
+  defp receipt(ctx, channel) do
+    if Tool.pa_session?(ctx) do
+      Tool.pa_receipts(
+        ctx,
+        {:ok,
+         [
+           %{
+             "label" => "Created ##{channel.name} in #{channel.repository.name}",
+             "href" => Canopy.Assistant.Actions.channel_href(channel)
+           }
+         ]}
+      )
+    end
+
+    :ok
+  end
+
+  defp owner_note(ctx, %{owner_agent_id: id}) when id == ctx.agent.id, do: "you own it"
+  defp owner_note(_ctx, %{owner: %{name: name}}), do: "@#{name} owns it"
+  defp owner_note(_ctx, _channel), do: "nobody owns it"
+
+  defp owner_id(%{agent: %{kind: "assistant"} = pa}, others),
+    do: others |> Enum.reject(&(&1.id == pa.id)) |> List.first() |> Map.fetch!(:id)
+
+  defp owner_id(ctx, _others), do: ctx.agent.id
 
   defp create(ctx, repository, name, params, others) do
     topic = Tool.blank_to_nil(Map.get(params, :topic))
@@ -88,7 +128,8 @@ defmodule Canopy.MCP.Tools.ChannelCreate do
       repository_id: repository.id,
       name: name,
       topic: topic,
-      owner_agent_id: ctx.agent.id,
+      owner_agent_id: owner_id(ctx, others),
+      by: ctx.agent.id,
       agent_ids: Enum.map(others, & &1.id),
       task_title: topic || name,
       task_description: Tool.blank_to_nil(Map.get(params, :task)),

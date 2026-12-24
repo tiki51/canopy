@@ -16,7 +16,7 @@ defmodule Canopy.MCP.Tools.MessageGet do
   @impl true
   def execute(params, frame) do
     Tool.run(params, frame, fn ctx, params ->
-      with {:ok, message} <- Tool.readable_message(ctx, Map.get(params, :id)) do
+      with {:ok, message} <- Tool.readable_message(ctx, Map.get(params, :id), reach: true) do
         {:ok, Format.message_line(message, truncate: nil)}
       end
     end)

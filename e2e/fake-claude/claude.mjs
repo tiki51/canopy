@@ -19,6 +19,10 @@
 // gets a short generic turn. Per-session story state lives in the OS temp dir,
 // standing in for the transcript Claude Code would keep between turns.
 //
+// The personal assistant (known by its role prompt) has its own branch: see
+// paTurn. Helpers raise asks for it on cue: `ask me <question> [pa:answer]`,
+// `ask me to sign off <question> [pa:hold]`, `post "<text> [pa:noop]"`.
+//
 //   FAKE_TURN_DELAY_MS   pause per tool call (default 50; the site specs use 2500)
 //   FAKE_CLAUDE_VERSION  what --version prints and system/init reports
 //   FAKE_CLAUDE_PROMPT_LOG  a file to append every turn's prompt to (debugging a story)
@@ -961,6 +965,84 @@ async function lateAnswer(body) {
   finish("Picked up the late answer.");
 }
 
+// ---- the personal assistant (e2e/tests/assistant.spec.ts) ------------------------------
+// Known by its role prompt, so a fallback name (@assistant, @pa-2) is still the PA.
+const isPA = (() => {
+  try {
+    return /You are the user's personal assistant in Canopy/.test(fs.readFileSync(opts.systemFile, "utf8"));
+  } catch {
+    return false;
+  }
+})();
+
+// A decision turn: a token in the ask picks the outcome. `[pa:decide]` is
+// `[pa:answer]`; no token holds. A reject in Safe mode comes back refused,
+// and the turn ends there, as a real model's would.
+async function paDecide(prompt) {
+  // merged decision wakes carry one ask and one ref each, in order
+  const refs = [...prompt.matchAll(/canopy_assistant_decide once with ref: "([^"]+)"/g)].map((m) => m[1]);
+  const asks = [...prompt.matchAll(/^The ask: (.*)$/gm)].map((m) => m[1]);
+  if (!refs.length) return finish("No ref to decide.");
+  await canopy("channel_get", {});
+  const outcomes = [];
+
+  for (const [i, ref] of refs.entries()) {
+    const token = (asks[i] || "").match(/\[pa:(answer|decide|hold|noop|reject)\]/)?.[1] || "hold";
+    const outcome = token === "decide" ? "answer" : token;
+    const args = { ref, decision: outcome === "reject" ? "answer" : outcome };
+    if (outcome === "hold") args.why = "Not settled by the brief: left for you.";
+    else if (outcome === "noop") args.why = "The post asks nothing.";
+    else {
+      args.why = "The brief says to use port 4100.";
+      if (ref.startsWith("qr_")) args.answers = JSON.stringify(["4100"]);
+      else if (ref.startsWith("so_")) args.verdict = outcome === "reject" ? "reject" : "accept";
+      else args.reply = "Port 4100, per the brief.";
+    }
+    await canopy("assistant_decide", args);
+    outcomes.push(outcome);
+  }
+  finish(`Decided: ${outcomes.join(", ")}.`);
+}
+
+// A turn in one of the user's chats (⌘J): "archive #x" queues a confirm
+// card, "move #x to Y" makes the section, moves the channel and names the
+// chat (three receipts); anything else gets a short reply.
+async function paSession(prompt, body) {
+  let m;
+  if (/The user confirmed "/.test(prompt)) {
+    await canopy("message_send", { text: /but it failed/.test(prompt) ? "That didn't work: see the card." : "Done." });
+    return finish("Reported the confirmed change.");
+  }
+  if ((m = body.match(/\barchive #([\w-]+)/i))) {
+    await canopy("channel_archive", { channel: m[1] });
+    return finish("Asked the user to confirm.");
+  }
+  if ((m = body.match(/\bmove #([\w-]+) to (.+?)\s*$/im))) {
+    const section = m[2].replace(/[.!]$/, "");
+    await canopy("section_create", { name: section });
+    await canopy("channel_move", { channel: m[1], section });
+    await canopy("session_title", { title: `Move #${m[1]} to ${section}` });
+    await canopy("message_send", { text: `Moved #${m[1]} to **${section}**.` });
+    return finish("Moved the channel.");
+  }
+  await canopy("message_send", { text: "Here's what I found: nothing needs changing." });
+  finish("Replied.");
+}
+
+async function paTurn(prompt, body) {
+  if (/You are deciding for the user in #/.test(prompt)) return paDecide(prompt);
+  // the wake after a confirm card names no message, only the chat it is in
+  if (/The user confirmed "/.test(prompt)) return paSession(prompt, body);
+  const where = prompt.match(/new Canopy message in #(\S+) from /)?.[1];
+  if (where?.startsWith("pa-")) return paSession(prompt, body);
+  if (where) {
+    // a mention in a channel: it replies there, and changes go through the chat
+    await canopy("message_send", { text: "I make changes from the assistant chat: press ⌘J and ask me there." });
+    return finish("Pointed to the chat.");
+  }
+  finish("Nothing to do.");
+}
+
 // ---- dispatch ----------------------------------------------------------------------------
 const startedAt = Date.now();
 
@@ -972,6 +1054,7 @@ async function turn(prompt) {
 
   if (process.env.FAKE_CLAUDE_PROMPT_LOG) fs.appendFileSync(process.env.FAKE_CLAUDE_PROMPT_LOG, `\n===== @${me} ${sid}\n${prompt}\n`);
   if (await reportsStory(prompt, body, state)) return;
+  if (isPA) return paTurn(prompt, body);
 
   let m;
   if ((m = prompt.match(/Handoff ID: (ho_\S+)/))) return review(m[1]);
@@ -1003,6 +1086,18 @@ async function turn(prompt) {
       return finish("Nothing to add.");
     }
     if (/Answer to your question "/.test(body)) return lateAnswer(body);
+    // cues for the assistant specs: an ask that carries a [pa:*] token for the PA to act on
+    if (/\[pa:\w+\]/.test(body)) {
+      if ((m = body.match(/\bpost "([^"]+)"/))) {
+        await canopy("message_send", { text: m[1] });
+        return finish("Posted.");
+      }
+      if ((m = body.match(/\bask me to sign off (.+)$/im))) {
+        await canopy("signoff_request", { title: "Sign-off", question: m[1].trim() });
+        return finish("Asked for a sign-off.");
+      }
+      if ((m = body.match(/\bask me (.+)$/im))) return askUser(m[1].trim(), []);
+    }
     if (/charged twice/i.test(body)) return rootCause(body, state);
     if (/ask me what to call the release/i.test(body)) return askUser("What should the release be called?", []);
     if (/ask me which colou?r/i.test(body))

@@ -97,6 +97,14 @@ defmodule CanopyWeb.TimelineComponents do
         agents_by_id={@agents_by_id}
         dm={@dm}
       />
+      <CanopyWeb.AssistantComponents.answered_footer
+        :if={CanopyWeb.AssistantComponents.answered?(@event.payload)}
+        id={"#{@dom_prefix}-answered-#{@event.ref_id}"}
+        payload={@event.payload}
+        name={Map.get(@names, @event.payload["answered_by"], "pa")}
+        channel_id={@event.channel_id}
+        class="-mt-1 pb-1.5 pl-14 pr-3 sm:pl-[68px] sm:pr-6"
+      />
       <div
         :if={is_integer(@thread[:divider])}
         id="thread-divider"
@@ -162,7 +170,41 @@ defmodule CanopyWeb.TimelineComponents do
   # An answered sign-off: the card collapses to one row in the feed.
   def timeline_item(%{event: %{event_type: "signoff_resolved"}} = assigns) do
     ~H"""
-    <CanopyWeb.SignoffComponents.signoff_line id={@id} event={@event} />
+    <CanopyWeb.SignoffComponents.signoff_line id={@id} event={@event} names={@names} />
+    """
+  end
+
+  # A question the assistant answered for the user: the line, and under it
+  # who answered and why.
+  def timeline_item(
+        %{event: %{event_type: "question_resolved", payload: %{"answered_by" => by}}} = assigns
+      )
+      when is_binary(by) do
+    ~H"""
+    <div id={@id} data-activity={activity_class(@event)}>
+      <.system_line
+        id={"line-#{@event.id}"}
+        icon={line_icon(@event)}
+        tone={event_tone(@event)}
+        at={@event.inserted_at}
+        text={event_text(@event, @names, @user_name)}
+      />
+      <CanopyWeb.AssistantComponents.answered_footer
+        id={"answered-#{@event.id}"}
+        payload={@event.payload}
+        name={Map.get(@names, @event.payload["answered_by"], "pa")}
+        channel_id={@event.channel_id}
+        class="mx-auto -mt-0.5 mb-1 max-w-2xl justify-center px-3 sm:px-6"
+      />
+    </div>
+    """
+  end
+
+  # The assistant's decisions show in channel Details (the log) and on what
+  # they answered; the event itself only tells the page to refresh.
+  def timeline_item(%{event: %{event_type: "assistant_decided"}} = assigns) do
+    ~H"""
+    <div id={@id} hidden></div>
     """
   end
 
@@ -743,6 +785,18 @@ defmodule CanopyWeb.TimelineComponents do
   attr :user_name, :string, required: true
   attr :ring, :string, default: "ring-base-100", doc: "the ring colour, the background behind it"
 
+  def mini_avatar(%{participant: %{agent: %{kind: "assistant"} = agent}} = assigns) do
+    assigns = assign(assigns, :agent, agent)
+
+    ~H"""
+    <CanopyWeb.AssistantComponents.pa_mark
+      size={20}
+      class={["ring-2", @ring]}
+      title={"@" <> @agent.name}
+    />
+    """
+  end
+
   def mini_avatar(%{participant: %{agent: %{} = agent}} = assigns) do
     assigns = assign(assigns, :agent, agent)
 
@@ -778,6 +832,13 @@ defmodule CanopyWeb.TimelineComponents do
 
   attr :message, :map, required: true
   attr :user_name, :string, required: true
+
+  # the assistant's messages carry its parrot, not an initial
+  defp avatar(%{message: %{agent: %{kind: "assistant"}}} = assigns) do
+    ~H"""
+    <CanopyWeb.AssistantComponents.pa_mark size={32} class="mt-0.5" />
+    """
+  end
 
   defp avatar(assigns) do
     ~H"""
@@ -3288,9 +3349,30 @@ defmodule CanopyWeb.TimelineComponents do
       "question_resolved" ->
         verb = if p["status"] == "rejected", do: "dismissed", else: "answered"
 
-        if p["by"] == "user",
-          do: "#{user} #{verb} #{agent}'s question" <> delivered_suffix(p),
-          else: "question #{verb}"
+        cond do
+          p["by"] == "user" ->
+            "#{user} #{verb} #{agent}'s question" <> delivered_suffix(p)
+
+          p["by"] == "assistant" ->
+            "#{agent_ref(names, p["answered_by"], user)} #{verb} #{agent}'s question for you" <>
+              delivered_suffix(p)
+
+          true ->
+            "question #{verb}"
+        end
+
+      "pa_mode_changed" ->
+        by = if p["by"] in ["user", nil], do: user, else: agent_ref(names, p["by"], user)
+
+        case p["mode"] do
+          "safe" -> "#{by} set the assistant to Safe"
+          "all" -> "#{by} set the assistant to All"
+          _ -> "#{by} turned the assistant off"
+        end
+
+      "channel_renamed" ->
+        by = if p["by"] in ["user", nil], do: user, else: agent_ref(names, p["by"], user)
+        "#{by} renamed the channel from ##{p["from"]} to ##{p["to"]}"
 
       "question_detached" ->
         "#{agent} stopped waiting for an answer"
@@ -4146,6 +4228,8 @@ defmodule CanopyWeb.TimelineComponents do
   defp event_icon("engine_paused"), do: "hero-pause-mini"
   defp event_icon("engine_wake_dropped"), do: "hero-clock-mini"
   defp event_icon("engine_resumed"), do: "hero-arrow-path-mini"
+  defp event_icon("pa_mode_changed"), do: "hero-sparkles-mini"
+  defp event_icon("channel_renamed"), do: "hero-pencil-square-mini"
   defp event_icon(_), do: "hero-information-circle-mini"
 
   defp event_tone(%{event_type: "agent_error"}), do: "error"

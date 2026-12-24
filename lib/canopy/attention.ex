@@ -6,7 +6,8 @@ defmodule Canopy.Attention do
   it so a question asked in a channel the user is not looking at does not go
   unseen. A detached card (the agent moved on, but the answer still reaches
   it) counts for a day, like its card stays undimmed; after that it stays
-  answerable without a badge. Archived channels never count.
+  answerable without a badge. Archived channels and assistant chats
+  (`kind: "pa"`, whose cards show in the assistant's window) never count.
 
   Each entry also says whether the channel has a playbook run in progress
   (`playbook: true`), for the sidebar's glyph; that alone counts for nothing.
@@ -41,9 +42,11 @@ defmodule Canopy.Attention do
     # a held playbook step counts once, through its card
     approvals = Signoffs.pending_counts()
     runs = Runs.live_by_channel()
+    sessions = MapSet.new(Repo.all(from c in Channel, where: c.kind == "pa", select: c.id))
 
     (Map.keys(questions) ++ Map.keys(permissions) ++ Map.keys(approvals) ++ Map.keys(runs))
     |> Enum.uniq()
+    |> Enum.reject(&MapSet.member?(sessions, &1))
     |> Map.new(fn id ->
       {id,
        %{

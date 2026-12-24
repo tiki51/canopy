@@ -16,6 +16,12 @@ defmodule Canopy.Runtime.ChannelServerRoutingTest do
 
   @big %{providerID: "opencode", modelID: "big"}
   @small %{providerID: "opencode", modelID: "small"}
+  # every Canopy tool, less the personal assistant's
+  @agent_tools Map.put(
+                 Map.new(Canopy.MCP.Server.assistant_only_tools(), &{"canopy_#{&1}", false}),
+                 "canopy_*",
+                 true
+               )
 
   setup do
     reviewer = Fixtures.agent_fixture(%{name: "reviewer#{Fixtures.unique_suffix()}"})
@@ -110,7 +116,7 @@ defmodule Canopy.Runtime.ChannelServerRoutingTest do
                parts: [%{type: "text", text: "Check the queue."}],
                agent: "build",
                system: system(ctx),
-               tools: %{"canopy_*" => true},
+               tools: @agent_tools,
                model: @big
              }
 
@@ -148,7 +154,7 @@ defmodule Canopy.Runtime.ChannelServerRoutingTest do
       assert body.model == @small
       assert text(body) == "Check the queue." <> Prompts.light_note()
       assert body.system == system(ctx)
-      assert body.tools == %{"canopy_*" => true}
+      assert body.tools == @agent_tools
 
       assert Runtime.telemetry(ctx.channel.id, ctx.agent.id).model == "opencode/small · light"
 

@@ -42,13 +42,25 @@ import PasteUpload from "./hooks/paste_upload"
 import ScrollChecked from "./hooks/scroll_checked"
 import SidebarChannels from "./hooks/sidebar_channels"
 import UndoToast from "./hooks/undo_toast"
+import AssistantWindow, {readState as readAssistantState} from "./hooks/assistant_window"
 import notifier from "./notify"
 import "./card_links"
+
+// The page's screen for the assistant (CanopyWeb.AssistantScreen), kept for
+// the sticky window, which can join after the page's first push.
+window.addEventListener("phx:canopy:screen", e => { window.__canopyScreen = e.detail })
+// A radio or checkbox the server refused goes back: {id} is the one to check.
+window.addEventListener("phx:canopy:check", ({detail: {id}}) => {
+  const el = document.getElementById(id)
+  if (el) el.checked = true
+})
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
-  params: {_csrf_token: csrfToken},
+  // A function, so each (re)connect reads the assistant window's open state
+  // as it is now: the window comes back open after a reload or a redirect.
+  params: () => ({_csrf_token: csrfToken, pa: readAssistantState()}),
   hooks: {
     ...colocatedHooks,
     Composer,
@@ -68,6 +80,7 @@ const liveSocket = new LiveSocket("/live", Socket, {
     ScrollChecked,
     SidebarChannels,
     UndoToast,
+    AssistantWindow,
   },
 })
 

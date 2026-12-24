@@ -144,11 +144,12 @@ defmodule CanopyWeb.TeamsLive do
   end
 
   # Active agents, plus any inactive ones already on the team (greyed out).
+  # Never the assistant: teams refuse it.
   defp pickable(team) do
     inactive =
       if team, do: Enum.reject(team.members, & &1.active), else: []
 
-    Agents.list_active() ++ inactive
+    Enum.reject(Agents.list_active(), &Agents.assistant?/1) ++ inactive
   end
 
   defp lead_options(agents, member_ids, lead_id) do

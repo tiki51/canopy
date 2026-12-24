@@ -12,6 +12,9 @@ defmodule Canopy.Runtime.Supervisor do
 
   @impl true
   def init(_opts) do
+    # which channels have a personal-assistant turn running (`Canopy.Assistant.bubble/0`)
+    Canopy.Assistant.Working.init()
+
     children = [
       {Registry, keys: :unique, name: @registry},
       {DynamicSupervisor, name: @dynamic, strategy: :one_for_one}

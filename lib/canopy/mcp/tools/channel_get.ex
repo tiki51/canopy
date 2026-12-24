@@ -16,7 +16,7 @@ defmodule Canopy.MCP.Tools.ChannelGet do
   @impl true
   def execute(params, frame) do
     Tool.run(params, frame, fn ctx, params ->
-      with {:ok, channel} <- Tool.resolve_channel(ctx, Map.get(params, :channel)) do
+      with {:ok, channel} <- Tool.resolve_channel(ctx, Map.get(params, :channel), reach: true) do
         {:ok, render(channel, channel.id == ctx.channel.id)}
       end
     end)

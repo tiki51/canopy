@@ -17,7 +17,7 @@ defmodule CanopyWeb.ChannelLive.New do
   """
   use CanopyWeb, :live_view
 
-  alias Canopy.{Channels, Teams}
+  alias Canopy.{Agents, Channels, Teams}
   alias Canopy.Channels.{Channel, Sections}
   alias CanopyWeb.{Nav, SectionPicker}
 
@@ -46,7 +46,7 @@ defmodule CanopyWeb.ChannelLive.New do
     owner =
       if team && team.lead_agent_id in member_ids,
         do: team.lead_agent_id,
-        else: List.first(member_ids)
+        else: List.first(owner_ids(member_ids, socket.assigns.agents))
 
     attrs =
       Map.merge(
@@ -85,7 +85,11 @@ defmodule CanopyWeb.ChannelLive.New do
 
   def handle_event("validate", %{"channel" => params}, socket) do
     member_ids = members_from(params, socket.assigns.agents)
-    params = params |> ensure_owner(member_ids) |> keep_section(socket.assigns.repositories)
+
+    params =
+      params
+      |> ensure_owner(member_ids, socket.assigns.agents)
+      |> keep_section(socket.assigns.repositories)
 
     changeset =
       params
@@ -100,7 +104,7 @@ defmodule CanopyWeb.ChannelLive.New do
 
   def handle_event("save", %{"channel" => params}, socket) do
     member_ids = members_from(params, socket.assigns.agents)
-    params = ensure_owner(params, member_ids)
+    params = ensure_owner(params, member_ids, socket.assigns.agents)
     changeset = build_changeset(params, member_ids)
 
     attrs =
@@ -108,6 +112,8 @@ defmodule CanopyWeb.ChannelLive.New do
       |> create_attrs()
       |> Map.put(:agent_ids, member_ids)
       |> Map.put(:section, section_name(params))
+      # the user's own pick, so the assistant may be among them
+      |> Map.put(:by, "user")
 
     with true <- changeset.valid?,
          {:ok, channel} <- Channels.create(attrs) do
@@ -158,7 +164,7 @@ defmodule CanopyWeb.ChannelLive.New do
     params =
       socket.assigns.form.source.params
       |> Map.put("agent_ids", member_ids)
-      |> ensure_owner(member_ids)
+      |> ensure_owner(member_ids, socket.assigns.agents)
 
     changeset =
       params
@@ -188,16 +194,23 @@ defmodule CanopyWeb.ChannelLive.New do
     |> Enum.filter(&MapSet.member?(known, &1))
   end
 
-  # The owner must be a member: drop an owner that was unchecked, and default
-  # to the first member when nothing is chosen.
-  defp ensure_owner(params, member_ids) do
+  # The owner must be a member that can own a channel: drop an owner that was
+  # unchecked, and default to the first such member when nothing is chosen.
+  # The assistant can be a member but never an owner (`Channels.create/1`
+  # refuses it), so it is never the default and never offered.
+  defp ensure_owner(params, member_ids, agents) do
     owner = params["owner_agent_id"]
+    candidates = owner_ids(member_ids, agents)
 
     cond do
-      owner in member_ids -> params
-      member_ids == [] -> Map.put(params, "owner_agent_id", nil)
-      true -> Map.put(params, "owner_agent_id", List.first(member_ids))
+      owner in candidates -> params
+      candidates == [] -> Map.put(params, "owner_agent_id", nil)
+      true -> Map.put(params, "owner_agent_id", List.first(candidates))
     end
+  end
+
+  defp owner_ids(member_ids, agents) do
+    for agent <- agents, agent.id in member_ids, !Agents.assistant?(agent), do: agent.id
   end
 
   # "section" and "section_new" aren't Channel fields: they stay in the
@@ -343,7 +356,7 @@ defmodule CanopyWeb.ChannelLive.New do
 
   defp owner_options(agents, member_ids) do
     agents
-    |> Enum.filter(&(&1.id in member_ids))
+    |> Enum.filter(&(&1.id in member_ids and !Agents.assistant?(&1)))
     |> Enum.map(&{"@#{&1.name} · #{&1.display_name}", &1.id})
   end
 
@@ -545,6 +558,7 @@ defmodule CanopyWeb.ChannelLive.New do
                         class="checkbox checkbox-sm"
                       />
                       <span class="font-mono text-xs">@{agent.name}</span>
+                      <CanopyWeb.AssistantComponents.assistant_tag :if={Agents.assistant?(agent)} />
                       <span class="truncate text-base-content/60">{agent.role}</span>
                     </label>
                   </li>

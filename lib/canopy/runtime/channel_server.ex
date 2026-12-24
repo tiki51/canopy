@@ -206,7 +206,17 @@ defmodule Canopy.Runtime.ChannelServer do
     # engine_session_id => the ids of its prompts last answered under a global
     # grant, newest first (at most @auto_approved_keep): such a prompt leaves
     # no card, so this is what tells a second delivery of it from a new one
-    auto_approved: %{}
+    auto_approved: %{},
+    # the personal assistant (`Canopy.Assistant`): its agent id, if it
+    # exists. And its escalation loop guard here: the thread roots where its
+    # reply is newer than the user's last post there, how many escalations
+    # it answered since the user's last post, and whether one it held still
+    # waits on the user (cleared, with `{:assistant, :held_changed}`, by the
+    # user's next post)
+    assistant_id: nil,
+    pa_scopes: MapSet.new(),
+    pa_escalations: 0,
+    pa_held_escalation?: false
   ]
 
   defstruct @fields
@@ -257,9 +267,9 @@ defmodule Canopy.Runtime.ChannelServer do
   channel as a message mentioning the agent. `{:error, :archived}` for an
   answer in an archived channel.
   """
-  def respond_question(server, question_request_id, outcome)
+  def respond_question(server, question_request_id, outcome, by \\ "user")
       when outcome == :rejected or elem(outcome, 0) == :answered,
-      do: GenServer.call(server, {:respond_question, question_request_id, outcome})
+      do: GenServer.call(server, {:respond_question, question_request_id, outcome, by})
 
   def abort(server, agent_id), do: GenServer.call(server, {:abort, agent_id})
 
@@ -324,6 +334,13 @@ defmodule Canopy.Runtime.ChannelServer do
   @doc "The `ref` of the session's turn in flight (by `AgentSession.id`), or nil."
   def turn_ref(server, session_id), do: GenServer.call(server, {:turn_ref, session_id}, 15_000)
 
+  @doc """
+  The trigger of the session's turn in flight (by `AgentSession.id`): "user",
+  "agent", "assistant" (a decision wake), …; nil when none runs.
+  """
+  def turn_info(server, session_id),
+    do: GenServer.call(server, {:turn_info, session_id}, 15_000)
+
   def wake(server, agent_id, text),
     do: GenServer.cast(server, {:wake, {:root, agent_id}, %{text: text, trigger: "scheduled"}})
 
@@ -362,11 +379,17 @@ defmodule Canopy.Runtime.ChannelServer do
     channel = Channels.get!(channel_id)
     repository = Repositories.get!(channel.repository_id)
 
-    state = %__MODULE__{
-      channel: channel,
-      repository: repository,
-      engine_opts: Keyword.take(opts, [:base_url, :start_stream])
-    }
+    state =
+      %__MODULE__{
+        channel: channel,
+        repository: repository,
+        engine_opts: Keyword.take(opts, [:base_url, :start_stream]),
+        assistant_id: Canopy.Assistant.id()
+      }
+      |> load_escalations()
+
+    # a turn this server didn't see end (a crash) leaves no working ring
+    Canopy.Assistant.Working.put(channel_id, false)
 
     # Subscribe and load sessions before start_link returns, so a message posted
     # right after ensure_channel/1 cannot be broadcast before we are listening.
@@ -375,6 +398,18 @@ defmodule Canopy.Runtime.ChannelServer do
   end
 
   defp schedule_watchdog, do: Process.send_after(self(), :watchdog, @watchdog_ms)
+
+  # The escalation loop guard, rebuilt from the decision log (one query each
+  # for the answered replies and the held escalations since the user's last post).
+  defp load_escalations(%{channel: %{kind: "channel"}, assistant_id: id} = state)
+       when is_binary(id) do
+    %{scopes: scopes, count: count, held?: held?} =
+      Canopy.Assistant.Decisions.escalation_state(state.channel.id)
+
+    %{state | pa_scopes: scopes, pa_escalations: count, pa_held_escalation?: held?}
+  end
+
+  defp load_escalations(state), do: state
 
   defp upgrade(state), do: struct(__MODULE__, Map.from_struct(state))
 
@@ -448,7 +483,7 @@ defmodule Canopy.Runtime.ChannelServer do
     end
   end
 
-  def handle_call({:respond_question, request_id, outcome}, _from, state) do
+  def handle_call({:respond_question, request_id, outcome, by}, _from, state) do
     if outcome != :rejected and archived?(state) do
       {:reply, {:error, :archived}, state}
     else
@@ -457,19 +492,21 @@ defmodule Canopy.Runtime.ChannelServer do
 
       case mod.reply_question(ctx(state), es, request, outcome) do
         :ok ->
-          {:reply, resolve_question_if_pending(request, outcome), clear_awaiting(state, request)}
+          {:reply, resolve_question_if_pending(request, outcome, by),
+           clear_awaiting(state, request)}
 
         # the engine could not take the answer in place and released the agent
         {:ok, :as_message} ->
           state = clear_awaiting(state, request)
-          {:reply, deliver_late_answer(state, request, outcome, as_message?: true), state}
+
+          {:reply, deliver_late_answer(state, request, outcome, as_message?: true, by: by), state}
 
         {:error, reason} when reason != :gone and is_nil(request.detached_at) ->
           {:reply, {:error, reason}, state}
 
         _late ->
           state = clear_awaiting(state, request)
-          {:reply, deliver_late_answer(state, request, outcome, []), state}
+          {:reply, deliver_late_answer(state, request, outcome, by: by), state}
       end
     end
   end
@@ -667,6 +704,21 @@ defmodule Canopy.Runtime.ChannelServer do
     {:reply, threads, state}
   end
 
+  def handle_call({:turn_info, session_id}, _from, state) do
+    info =
+      Enum.find_value(state.turns, fn {_sid, turn} ->
+        if turn.session.id == session_id,
+          do: %{
+            trigger: turn.trigger,
+            # no decision wake behind the turn: it may decide nothing
+            pa_refs: Map.get(turn, :pa_refs) || [],
+            pa_reply?: Map.get(turn, :pa_reply?, false)
+          }
+      end)
+
+    {:reply, info, state}
+  end
+
   def handle_call({:turn_ref, session_id}, _from, state) do
     ref =
       Enum.find_value(state.turns, fn {_sid, turn} ->
@@ -707,6 +759,13 @@ defmodule Canopy.Runtime.ChannelServer do
      Enum.reduce(held, state, fn {t, text}, acc -> wake_within_budget(acc, t, text) end)}
   end
 
+  # a channel stopped mid-turn (archive, shutdown) leaves no working ring
+  @impl true
+  def terminate(_reason, %__MODULE__{channel: %{id: id}}),
+    do: Canopy.Assistant.Working.put(id, false)
+
+  def terminate(_reason, _state), do: :ok
+
   @impl true
   def handle_cast(msg, %__MODULE__{} = state) when map_size(state) != @field_count,
     do: handle_cast(msg, upgrade(state))
@@ -736,6 +795,7 @@ defmodule Canopy.Runtime.ChannelServer do
       |> note_agent_post(state)
       |> then(&maybe_refresh_channel(event, &1))
       |> then(&note_delegation(event, &1))
+      |> then(&note_assistant(event, &1))
 
     ctx = router_ctx(state)
 
@@ -1053,8 +1113,10 @@ defmodule Canopy.Runtime.ChannelServer do
       # nobody to finish the turn for: what waited on its end goes out here
       nil ->
         Locks.release_turn(turn.session.id, Map.get(turn, :ref))
+        state = %{state | turns: Map.delete(state.turns, sid)}
+        assistant_status(state, turn.session.agent_id, :idle)
 
-        %{state | turns: Map.delete(state.turns, sid)}
+        state
         |> release_deferred(turn.agent_id)
         |> release_addenda(sid, turn)
 
@@ -1471,6 +1533,23 @@ defmodule Canopy.Runtime.ChannelServer do
     sources = Enum.uniq(sources(old) ++ sources(new))
     thread_id = merged_thread(old, new)
 
+    # a merge with a decision wake runs as one decision turn, every ask kept;
+    # merged with the user's own message it may also reply to that
+    triggers = [Map.get(old, :trigger), Map.get(new, :trigger)]
+
+    merged =
+      if "assistant" in triggers do
+        mention? = "user" in triggers
+
+        merged
+        |> Map.put(:trigger, "assistant")
+        |> Map.put(:pa_refs, pa_refs(old) ++ pa_refs(new))
+        |> Map.put(:pa_reply, mention? or pa_reply?(old) or pa_reply?(new))
+        |> Map.update!(:text, &if(mention?, do: &1 <> Prompts.pa_merged_mention(), else: &1))
+      else
+        merged
+      end
+
     merged
     |> put_charge(Map.get(old, :charge) || Map.get(new, :charge))
     |> Map.put(:kinds, wake_kinds(old) ++ wake_kinds(new))
@@ -1482,8 +1561,12 @@ defmodule Canopy.Runtime.ChannelServer do
     |> scope_merged(thread_id, sources)
   end
 
+  # a decision wake carries its ask in its text, so none is lost in a merge
   defp keeps_text?(wake),
-    do: Map.get(wake, :trigger) in @automation_triggers or escalation?(wake)
+    do: Map.get(wake, :trigger) in ["assistant" | @automation_triggers] or escalation?(wake)
+
+  defp pa_refs(wake), do: Map.get(wake, :pa_refs, [])
+  defp pa_reply?(wake), do: Map.get(wake, :pa_reply, false) == true
 
   # A merged wake keeps a team mention's (or @here's) charge key from either
   # side: the turn it stands for is the one that mention woke, so it is paid
@@ -1796,6 +1879,8 @@ defmodule Canopy.Runtime.ChannelServer do
   # The router hands back plain text, or a map with the attachments plan when
   # the message carried files.
   defp wake_message(text, trigger) when is_binary(text), do: %{text: text, trigger: trigger}
+  # a decision wake for the personal assistant keeps its own trigger
+  defp wake_message(%{trigger: "assistant"} = wake, _trigger), do: wake
   defp wake_message(%{text: _} = wake, trigger), do: Map.put(wake, :trigger, trigger)
 
   # A message wake remembers its message, so a merge can point at it, and the
@@ -2243,7 +2328,9 @@ defmodule Canopy.Runtime.ChannelServer do
           playbook_note(state, agent_id) <> brief_note <> light_note(profile),
       system: Prompts.system(agent, state.channel, state.repository, Repositories.list()),
       attachments: plan,
-      profile: profile
+      profile: profile,
+      # a decision turn of the personal assistant reads, and changes nothing
+      restrict: if(trigger == "assistant", do: :read_only)
     }
 
     case mod.send_prompt(ctx(state), es, session, agent, prompt) do
@@ -2466,6 +2553,7 @@ defmodule Canopy.Runtime.ChannelServer do
 
     {:ok, _} = AgentSessions.set_status(session, "busy")
     broadcast(state, {:agent_status, agent_id, :busy})
+    assistant_status(state, agent_id, :working)
     broadcast_turn_thread(state, agent_id, thread_id)
 
     {:ok, _} =
@@ -2545,6 +2633,10 @@ defmodule Canopy.Runtime.ChannelServer do
       fallback: Keyword.get(opts, :fallback),
       view: Keyword.get(opts, :view),
       wake_facts: wake && Map.take(wake, [:wake_reason, :ack]),
+      # the personal assistant's decision turn: the asks it may decide, and
+      # whether it also answers the user's own message (a merged mention)
+      pa_refs: wake && Map.get(wake, :pa_refs),
+      pa_reply?: wake != nil and Map.get(wake, :pa_reply, false) == true,
       fallback?: wake != nil and Map.get(wake, :fallback, false) == true,
       model_switch?:
         match?(
@@ -3366,6 +3458,7 @@ defmodule Canopy.Runtime.ChannelServer do
 
       {turn, turns} ->
         state = %{state | turns: turns}
+        assistant_status(state, who.agent_id, :idle)
 
         # the user's Abort or Interrupt now, however the engine reported it
         outcome =
@@ -3833,6 +3926,9 @@ defmodule Canopy.Runtime.ChannelServer do
 
   # The last text part of the turn is the agent's reply, unless it passed,
   # escalated, or already posted through the tools; earlier parts are narration.
+  # a decision turn's final text stays private: its decision is the answer
+  defp reply_text(%{trigger: "assistant"}), do: nil
+
   defp reply_text(%{passed: nil, posted?: false} = turn) do
     if Map.has_key?(turn, :escalate), do: nil, else: final_text(turn)
   end
@@ -4087,7 +4183,13 @@ defmodule Canopy.Runtime.ChannelServer do
       user_name: Users.local().display_name,
       lookup: &Agents.get/1,
       thread_root: &Messages.get/1,
-      thread_last_agent: &Messages.thread_last_agent/2
+      thread_last_agent: &Messages.thread_last_agent/2,
+      # the personal assistant (`Router` decides from these alone)
+      pa_mode: state.channel.pa_mode,
+      assistant_id: state.assistant_id,
+      pa_member?: not is_nil(state.assistant_id) and state.assistant_id in members,
+      pa_scope_answered: state.pa_scopes,
+      pa_escalations_since_user: state.pa_escalations
     }
   end
 
@@ -4096,7 +4198,96 @@ defmodule Canopy.Runtime.ChannelServer do
        when type in ["owner_changed", "handoff_accepted", "brief_updated"],
        do: %{state | channel: Channels.get!(state.channel.id)}
 
+  # the assistant's mode and membership decide its wakes here
+  defp maybe_refresh_channel(%{event_type: type}, state)
+       when type in ["pa_mode_changed", "member_added", "member_removed"],
+       do: %{
+         state
+         | channel: Channels.get!(state.channel.id),
+           assistant_id: state.assistant_id || Canopy.Assistant.id()
+       }
+
   defp maybe_refresh_channel(_event, state), do: state
+
+  # -- The personal assistant -------------------------------------------------
+
+  # The bubble's working ring: the registry first, then the broadcast, so a
+  # re-read of `Canopy.Assistant.bubble/0` on the message sees the new value.
+  # Called after a finished turn left `state.turns`: the assistant can have a
+  # root and a thread turn at once, and stays working while any of them runs.
+  defp assistant_status(%{assistant_id: id} = state, id, status) when is_binary(id) do
+    status =
+      if status == :working or
+           Enum.any?(state.turns, fn {_sid, t} -> t.session.agent_id == id end),
+         do: :working,
+         else: :idle
+
+    Canopy.Assistant.Working.put(state.channel.id, status == :working)
+    Canopy.Assistant.broadcast({:status, status, state.channel.id})
+  end
+
+  defp assistant_status(_state, _agent_id, _status), do: :ok
+
+  # The escalation loop guard and the held-escalation flag, kept from the
+  # channel's own events (no DB read per message).
+  defp note_assistant(%Timeline.Event{event_type: "message", message: %{} = m} = event, state) do
+    cond do
+      # the assistant's reply to an escalation: its thread is answered
+      is_binary(state.assistant_id) and m.agent_id == state.assistant_id and
+          is_binary(event.payload["answered_for"]) ->
+        %{
+          state
+          | pa_scopes: MapSet.put(state.pa_scopes, m.thread_id || m.id),
+            pa_escalations: state.pa_escalations + 1
+        }
+
+      is_nil(m.agent_id) and m.kind != "system" ->
+        # a top-level post clears every thread; a thread reply its own
+        scopes =
+          if m.thread_id,
+            do: MapSet.delete(state.pa_scopes, m.thread_id),
+            else: MapSet.new()
+
+        if state.pa_held_escalation?, do: Canopy.Assistant.broadcast(:held_changed)
+        %{state | pa_scopes: scopes, pa_escalations: 0, pa_held_escalation?: false}
+
+      true ->
+        state
+    end
+  end
+
+  defp note_assistant(
+         %Timeline.Event{
+           event_type: "assistant_decided",
+           payload: %{"kind" => "escalation", "outcome" => "held"}
+         },
+         state
+       ),
+       do: %{state | pa_held_escalation?: true}
+
+  # A question with a secret answer is never routed to the assistant: it is
+  # held for the user straight away, without a turn.
+  defp note_assistant(
+         %Timeline.Event{event_type: "question_requested", payload: %{"secret" => true}} = event,
+         state
+       ) do
+    if state.channel.kind == "channel" and state.channel.pa_mode in ["safe", "all"] and
+         is_binary(state.assistant_id) and event.agent_id != state.assistant_id and
+         Channels.member?(state.channel, state.assistant_id) do
+      with %{status: "pending"} = q <-
+             Canopy.Repo.get(QuestionRequests.QuestionRequest, event.ref_id),
+           false <- held?(q.id) do
+        Canopy.Assistant.Decisions.hold_secret(q, state.channel)
+      end
+    end
+
+    state
+  end
+
+  defp note_assistant(_event, state), do: state
+
+  defp held?(ref_id),
+    do: Canopy.Assistant.Decisions.by_refs([ref_id]) |> Map.has_key?(ref_id)
 
   defp record_permission(state, event, agent_id, session, req) do
     attrs = %{
@@ -4325,10 +4516,10 @@ defmodule Canopy.Runtime.ChannelServer do
 
   defp resolve_if_pending(request, _reply), do: {:ok, request}
 
-  defp resolve_question_if_pending(%{status: "pending"} = request, outcome),
-    do: QuestionRequests.resolve(request, outcome, by: "user")
+  defp resolve_question_if_pending(%{status: "pending"} = request, outcome, by),
+    do: QuestionRequests.resolve(request, outcome, by: by)
 
-  defp resolve_question_if_pending(request, _outcome), do: {:ok, request}
+  defp resolve_question_if_pending(request, _outcome, _by), do: {:ok, request}
 
   # Answered or rejected elsewhere (another engine client, or our own reply
   # coming back around as an event): record it once.
@@ -4428,22 +4619,62 @@ defmodule Canopy.Runtime.ChannelServer do
   # chatter budget) and stays in the channel for canopy_messages_read. Only
   # then is the card resolved, naming the message. A rejection only clears the
   # card.
-  defp deliver_late_answer(_state, %{status: "pending"} = request, :rejected, _opts),
-    do: QuestionRequests.resolve(request, :rejected, by: "user")
+  defp deliver_late_answer(_state, %{status: "pending"} = request, :rejected, opts),
+    do: QuestionRequests.resolve(request, :rejected, by: opts[:by] || "user")
 
   defp deliver_late_answer(state, %{status: "pending"} = request, {:answered, answers}, opts) do
+    if Canopy.Assistant.Decisions.secret_question?(request),
+      do: withhold_secret(request, opts),
+      else: post_late_answer(state, request, answers, opts)
+  end
+
+  defp deliver_late_answer(_state, request, _outcome, _opts), do: {:ok, request}
+
+  # A secret answer is never posted where the channel (and the personal
+  # assistant's reach) could read it: the card closes unanswered and the
+  # agent is told to ask again.
+  defp withhold_secret(request, opts) do
+    with {:ok, resolved} <- QuestionRequests.resolve(request, :rejected, by: opts[:by] || "user") do
+      case Canopy.Repo.preload(request, :agent_session).agent_session do
+        %{agent_id: agent_id} when is_binary(agent_id) ->
+          text = Prompts.secret_answer_withheld(request.questions)
+          GenServer.cast(self(), {:wake, {:root, agent_id}, %{text: text, trigger: "user"}})
+
+        _ ->
+          :ok
+      end
+
+      {:ok, resolved}
+    end
+  end
+
+  # A late answer from the personal assistant is posted by the assistant,
+  # mentioning the asker; never as the user.
+  defp post_late_answer(state, request, answers, opts) do
+    by = opts[:by] || "user"
     body = Prompts.answer_message(asker_name(request), request.questions, answers, opts)
 
-    with {:ok, message} <- Messages.post_user_message(state.channel.id, Users.local().id, body) do
+    posted =
+      case by do
+        %{"answered_by" => pa_id} ->
+          Messages.post_agent_message(
+            state.channel.id,
+            pa_id,
+            body <> "\n\n(Answered for the user.)"
+          )
+
+        _ ->
+          Messages.post_user_message(state.channel.id, Users.local().id, body)
+      end
+
+    with {:ok, message} <- posted do
       QuestionRequests.resolve(request, {:answered, answers},
-        by: "user",
+        by: by,
         delivered: "message",
         message_id: message.id
       )
     end
   end
-
-  defp deliver_late_answer(_state, request, _outcome, _opts), do: {:ok, request}
 
   defp deliver_late_permission(_state, %{status: "pending"} = request, :reject),
     do: PermissionRequests.resolve(request, :reject)

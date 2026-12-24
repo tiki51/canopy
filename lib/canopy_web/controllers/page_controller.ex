@@ -7,20 +7,30 @@ defmodule CanopyWeb.PageController do
   @doc """
   Home: the first open channel, or the repositories screen when there is
   none. First-run setup opens over whichever it is (`CanopyWeb.Nav`); a
-  `?setup=<step>` is passed on so it opens at that step.
+  `?setup=<step>` is passed on so it opens at that step, and a `?pa=` so the
+  assistant's window opens.
   """
   def home(conn, params) do
     path =
-      case Enum.reject(Channels.list(), &Channels.dm?/1) do
+      case Enum.reject(Channels.list(), &(&1.kind in ["dm", "pa"])) do
         [channel | _] -> ~p"/channels/#{channel.id}"
         [] -> ~p"/repositories"
       end
 
-    case OnboardingLive.step_for(params["setup"]) do
-      nil -> redirect(conn, to: path)
-      step -> redirect(conn, to: path <> "?" <> URI.encode_query(%{"setup" => step}))
+    # `?pa=` (an assistant chat's address, or a DM link to the assistant)
+    # rides along so the window opens over the channel.
+    query =
+      %{"setup" => OnboardingLive.step_for(params["setup"]), "pa" => pa_param(params["pa"])}
+      |> Enum.reject(fn {_key, value} -> is_nil(value) end)
+
+    case query do
+      [] -> redirect(conn, to: path)
+      query -> redirect(conn, to: path <> "?" <> URI.encode_query(query))
     end
   end
+
+  defp pa_param(value) when is_binary(value) and value != "", do: value
+  defp pa_param(_value), do: nil
 
   @doc """
   The old first-run setup page: home, with the setup modal open (at the step

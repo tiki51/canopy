@@ -85,7 +85,7 @@ defmodule Canopy.Engine.OpenCode do
       parts: [%{type: "text", text: text} | parts],
       agent: agent.opencode_agent || "build",
       system: system,
-      tools: %{"canopy_*" => true}
+      tools: tools(agent, Map.get(prompt, :restrict))
     }
 
     # The profile's model (main: the agent's own, else Canopy's OpenCode
@@ -98,6 +98,23 @@ defmodule Canopy.Engine.OpenCode do
       _ ->
         body
     end
+  end
+
+  # Canopy's tools, but not the personal assistant's own for other agents;
+  # a decision turn of the assistant (`restrict: :read_only`) edits nothing.
+  @doc false
+  def tools(agent, restrict \\ nil) do
+    hidden =
+      if Map.get(agent, :kind) == "assistant",
+        do: %{},
+        else: Map.new(Canopy.MCP.Server.assistant_only_tools(), &{"canopy_#{&1}", false})
+
+    read_only =
+      if restrict == :read_only,
+        do: Map.new(~w(bash edit write patch webfetch), &{&1, false}),
+        else: %{}
+
+    %{"canopy_*" => true} |> Map.merge(hidden) |> Map.merge(read_only)
   end
 
   # A prompt to a busy session does not start a second run: OpenCode saves the

@@ -28,8 +28,9 @@ defmodule Canopy.MCP.Tools.ChannelBriefSet do
     Tool.run(params, frame, fn ctx, params ->
       text = Tool.blank_to_nil(Map.get(params, :text))
 
-      with {:ok, channel} <- Tool.resolve_channel(ctx, Map.get(params, :channel)),
+      with {:ok, channel} <- Tool.resolve_channel(ctx, Map.get(params, :channel), reach: true),
            :ok <- check(ctx, channel, text),
+           :not_assistant <- assistant_brief(ctx, channel, text),
            {:ok, channel} <- set(channel, text, ctx.agent.id) do
         chars = String.length(channel.brief)
 
@@ -40,8 +41,43 @@ defmodule Canopy.MCP.Tools.ChannelBriefSet do
     end)
   end
 
+  # The personal assistant sets any channel's brief: a first one directly
+  # (with a receipt), one that overwrites a brief after the user confirms.
+  defp assistant_brief(%{agent: %{kind: "assistant"}} = ctx, channel, text) do
+    current = Canopy.Repo.reload!(channel).brief
+    args = %{"channel_id" => channel.id, "brief" => text}
+
+    if is_nil(current) do
+      Tool.pa_receipts(ctx, Canopy.Assistant.Actions.channel_brief_set(args, ctx.agent.id))
+    else
+      Tool.pa_confirm(ctx, %{
+        action: "channel_brief_set",
+        args: args,
+        title: "Replace ##{channel.name}'s brief?",
+        body:
+          "Every agent there gets the new brief from its next prompt. The old one stays in the brief's history.",
+        confirm_label: "Replace",
+        href: Canopy.Assistant.Actions.channel_href(channel)
+      })
+    end
+  end
+
+  defp assistant_brief(_ctx, _channel, _text), do: :not_assistant
+
   defp check(ctx, channel, text) do
     cond do
+      Channels.pa?(channel) ->
+        {:error, "an assistant chat has no brief"}
+
+      ctx.agent.kind == "assistant" and is_nil(text) ->
+        {:error, "text is empty; only the user can clear a brief"}
+
+      ctx.agent.kind == "assistant" and Channels.archived?(channel) ->
+        {:error, "##{channel.name} is archived; only the user can change its brief"}
+
+      ctx.agent.kind == "assistant" ->
+        :ok
+
       channel.owner_agent_id != ctx.agent.id ->
         owner = if channel.owner, do: ", #{Format.agent_ref(channel.owner)}", else: ""
 

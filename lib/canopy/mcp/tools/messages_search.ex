@@ -129,7 +129,8 @@ defmodule Canopy.MCP.Tools.MessagesSearch do
   defp scope(ctx, value), do: channel_scope(ctx, value)
 
   defp channel_scope(ctx, value) do
-    with {:ok, channel} <- Tool.resolve_channel(ctx, value), do: {:ok, {:channel, channel}}
+    with {:ok, channel} <- Tool.resolve_channel(ctx, value, reach: true),
+         do: {:ok, {:channel, channel}}
   end
 
   defp include(value) do

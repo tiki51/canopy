@@ -1613,7 +1613,14 @@ defmodule Canopy.Runtime.ChannelServerTest do
     assert text =~ "Message ID: #{message.id}"
     # short messages ride along in the wake prompt, so no read is needed
     assert text =~ "Message text:\nplease look at the retries"
-    assert body.tools == %{"canopy_*" => true}
+    # every Canopy tool, less the personal assistant's
+    assert body.tools ==
+             Map.put(
+               Map.new(Canopy.MCP.Server.assistant_only_tools(), &{"canopy_#{&1}", false}),
+               "canopy_*",
+               true
+             )
+
     assert body.system =~ "@#{ctx.agent.name}"
     assert body.agent == "build"
 

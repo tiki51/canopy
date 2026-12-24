@@ -14,7 +14,7 @@ defmodule Canopy.MCP.Tools.TaskGet do
   @impl true
   def execute(params, frame) do
     Tool.run(params, frame, fn ctx, params ->
-      with {:ok, channel} <- Tool.resolve_channel(ctx, Map.get(params, :channel)) do
+      with {:ok, channel} <- Tool.resolve_channel(ctx, Map.get(params, :channel), reach: true) do
         task = Tasks.for_channel(channel.id)
         {:ok, "##{channel.name}\n" <> Format.task_block(task)}
       end

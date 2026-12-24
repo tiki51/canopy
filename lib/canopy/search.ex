@@ -43,6 +43,8 @@ defmodule Canopy.Search do
     * `:sources` — any of `#{inspect(Entry.sources())}` (default all)
     * `:channel_ids` — only these channels; a document counts when it came
       from one of them or is attached in one (default nil: every channel)
+    * `:channel_kinds` — only channels of these kinds (`["pa"]` for the
+      assistant chats); default nil: every kind
     * `:agent` — an agent id, or `:user` for the local user's own items
     * `:from`, `:to` — `Date`s, local days, inclusive
     * `:include_archived` — also archived channels (default false; items
@@ -59,8 +61,8 @@ defmodule Canopy.Search do
     * `:snippet` — `{column, ellipsis, tokens}` (default `{-1, "…", 24}`:
       FTS5 picks the column that matched best)
 
-  A result is `%{source, ref_id, channel, agent, user, thread_id,
-  inserted_at, rank, snippet, record}`, where `record` is the `%Message{}`,
+  A result is `%{source, ref_id, channel, channel_kind, agent, user,
+  thread_id, inserted_at, rank, snippet, record}`, where `record` is the `%Message{}`,
   the turn's `%Timeline.Event{}`, or the `%Document{}`.
   """
   def search(text, opts \\ []) do
@@ -132,6 +134,7 @@ defmodule Canopy.Search do
       where: fragment("? MATCH ?", f.search_fts, ^fts)
     )
     |> filter_channels(Keyword.get(opts, :channel_ids))
+    |> filter_kinds(Keyword.get(opts, :channel_kinds))
     |> filter_agent(Keyword.get(opts, :agent))
     |> filter_from(Keyword.get(opts, :from))
     |> filter_to(Keyword.get(opts, :to))
@@ -155,6 +158,11 @@ defmodule Canopy.Search do
       e.channel_id in ^ids or (e.source == "document" and exists(attached))
     )
   end
+
+  defp filter_kinds(query, nil), do: query
+
+  defp filter_kinds(query, kinds) when is_list(kinds),
+    do: where(query, [e, _f, c], c.kind in ^kinds)
 
   defp filter_agent(query, nil), do: query
   defp filter_agent(query, :user), do: where(query, [e], not is_nil(e.user_id))
@@ -230,6 +238,7 @@ defmodule Canopy.Search do
         source: e.source,
         ref_id: e.ref_id,
         channel: Map.get(channels, e.channel_id),
+        channel_kind: with(%Channel{kind: kind} <- Map.get(channels, e.channel_id), do: kind),
         agent: Map.get(agents, e.agent_id),
         user: Map.get(users, e.user_id),
         thread_id: e.thread_id,

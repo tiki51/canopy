@@ -14,6 +14,9 @@ defmodule CanopyWeb.Nav do
   change repositories, channels, or agents should call `refresh_nav/1` after
   writing so the sidebar updates without a reload.
 
+  Every page pushes its screen for the assistant's window as
+  `"canopy:screen"` (`CanopyWeb.AssistantScreen`), when it changes.
+
   Every page also pushes desktop notification notes to the browser as
   `"canopy:notify"` (`CanopyWeb.Notify`): for cards, mentions, sign-offs and
   completed tasks from `"timeline:all"`, and for channels that went quiet
@@ -31,7 +34,8 @@ defmodule CanopyWeb.Nav do
   info flash, so what is behind it shows what was chosen.
 
   It also answers the command palette's server questions on every page:
-  `cmdk:files` (a filename search), `cmdk:stop` (`/stop` in a channel you are
+  `cmdk:files` (a filename search), `cmdk:pa` (the assistant's chats, by title
+  or text), `cmdk:stop` (`/stop` in a channel you are
   not in) and `cmdk:notify` (the desktop notifications switch was flipped: a
   flash says so); see `CanopyWeb.CommandPalette`.
 
@@ -260,6 +264,23 @@ defmodule CanopyWeb.Nav do
       end
 
     {:halt, %{files: files, seq: params["seq"]}, socket}
+  end
+
+  # The palette's assistant chats: up to five whose title or text matches
+  # (`Canopy.Assistant.list_sessions/1`), echoing `seq` as `cmdk:files` does.
+  defp handle_event("cmdk:pa", params, socket) do
+    q = String.trim(to_string(params["q"]))
+
+    sessions =
+      if String.length(q) < 2 do
+        []
+      else
+        [search: q, limit: 5]
+        |> Canopy.Assistant.list_sessions()
+        |> Enum.map(&%{id: &1.id, title: &1.title, last_line: &1.last_line})
+      end
+
+    {:halt, %{sessions: sessions, seq: params["seq"]}, socket}
   end
 
   # `/stop` chosen in the palette for a channel you are not in: the channel
@@ -654,12 +675,23 @@ defmodule CanopyWeb.Nav do
     channel_id = channel_id_from(path, params)
     channel = channel_id && Channels.get(channel_id)
 
+    repository_id = channel && channel.repository_id
+
     socket =
       socket
       |> put_private(:canopy_uri, uri)
       |> assign(:current_path, path)
       |> assign(:current_channel_id, channel_id)
-      |> assign(:current_repository_id, channel && channel.repository_id)
+      |> assign(:current_repository_id, repository_id)
+      |> CanopyWeb.AssistantScreen.put_default(
+        CanopyWeb.AssistantScreen.from_route(
+          socket.view,
+          socket.assigns[:live_action],
+          params,
+          path,
+          repository_id
+        )
+      )
 
     {:cont, socket}
   end

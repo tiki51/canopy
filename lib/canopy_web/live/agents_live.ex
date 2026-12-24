@@ -1191,11 +1191,21 @@ defmodule CanopyWeb.AgentsLive do
                 phx-value-id={agent.id}
                 aria-label={"Select @#{agent.name} for export"}
               />
-              <div class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-base-200 font-mono text-sm font-semibold text-base-content/70 group-hover:bg-base-300/70">
+              <CanopyWeb.AssistantComponents.pa_mark :if={Agents.assistant?(agent)} size={36} />
+              <div
+                :if={!Agents.assistant?(agent)}
+                class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-base-200 font-mono text-sm font-semibold text-base-content/70 group-hover:bg-base-300/70"
+              >
                 {initial(agent)}
               </div>
               <div class="min-w-0">
-                <div class="truncate text-sm font-semibold">{agent.display_name}</div>
+                <div class="flex min-w-0 items-center gap-1.5">
+                  <span class="truncate text-sm font-semibold">{agent.display_name}</span>
+                  <CanopyWeb.AssistantComponents.assistant_tag
+                    :if={Agents.assistant?(agent)}
+                    id={"agent-#{agent.id}-assistant"}
+                  />
+                </div>
                 <div class="truncate font-mono text-xs text-base-content/60">@{agent.name}</div>
               </div>
               <p class="min-w-0 truncate text-sm text-base-content/75" title={agent.role}>
@@ -1634,8 +1644,19 @@ defmodule CanopyWeb.AgentsLive do
         <.link navigate={~p"/agents"} class="btn btn-ghost btn-sm" id="back-to-agents">
           <.icon name="hero-arrow-left-mini" class="size-4" /> All agents
         </.link>
+        <%!-- The assistant has no DM: Message opens its window. --%>
+        <button
+          :if={Agents.assistant?(@agent)}
+          type="button"
+          id={"message-agent-#{@agent.id}"}
+          class="btn btn-sm btn-primary"
+          title={"Chat with @#{@agent.name} (⌘J)"}
+          phx-click={JS.dispatch("canopy:pa-open")}
+        >
+          <.icon name="hero-chat-bubble-left-right" class="size-4" /> Message
+        </button>
         <.link
-          :if={@agent.active}
+          :if={@agent.active and !Agents.assistant?(@agent)}
           href={~p"/dm/#{@agent.id}"}
           id={"message-agent-#{@agent.id}"}
           class="btn btn-sm btn-primary"
@@ -1685,7 +1706,7 @@ defmodule CanopyWeb.AgentsLive do
             </details>
           </li>
           <.row_menu_item
-            :if={@agent.active}
+            :if={@agent.active and !Agents.assistant?(@agent)}
             id={"deactivate-agent-#{@agent.id}"}
             icon="hero-power-mini"
             danger
@@ -1718,7 +1739,15 @@ defmodule CanopyWeb.AgentsLive do
         <div class="flex flex-col gap-6">
           <Layouts.panel id="agent-about" title="About">
             <div class="flex items-start gap-4">
-              <div class="flex size-12 shrink-0 items-center justify-center rounded-xl bg-base-200 font-mono text-lg font-semibold text-base-content/70">
+              <CanopyWeb.AssistantComponents.pa_mark
+                :if={Agents.assistant?(@agent)}
+                size={48}
+                id="agent-about-mark"
+              />
+              <div
+                :if={!Agents.assistant?(@agent)}
+                class="flex size-12 shrink-0 items-center justify-center rounded-xl bg-base-200 font-mono text-lg font-semibold text-base-content/70"
+              >
                 {initial(@agent)}
               </div>
               <dl class="grid min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-sm">

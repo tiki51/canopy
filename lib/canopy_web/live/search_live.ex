@@ -18,7 +18,7 @@ defmodule CanopyWeb.SearchLive do
 
   use CanopyWeb, :live_view
 
-  alias Canopy.{Agents, Channels, Documents, Search}
+  alias Canopy.{Agents, Assistant, Channels, Documents, Search}
   alias Canopy.MCP.Format
   alias Canopy.Schedules.When
   alias CanopyWeb.{ChannelLive, TimelineComponents}
@@ -63,7 +63,14 @@ defmodule CanopyWeb.SearchLive do
 
   # Unknown values are dropped, never turned into atoms.
   defp parse(params) do
-    channel = with id when is_binary(id) <- params["channel"], do: Channels.get(id)
+    # "assistant" stands for every assistant chat (the filter lists them as one)
+    channel =
+      case params["channel"] do
+        "assistant" -> :assistant
+        id when is_binary(id) -> Channels.get(id)
+        _ -> nil
+      end
+
     agent = params["agent"]
     date = if params["date"] in @dates, do: params["date"]
     from = date_param(params["from"])
@@ -72,8 +79,8 @@ defmodule CanopyWeb.SearchLive do
     %{
       q: params |> Map.get("q", "") |> to_string(),
       kind: if(params["kind"] in ~w(message turn document), do: params["kind"]),
-      channel: channel && channel.id,
-      channel_archived?: channel != nil and Channels.archived?(channel),
+      channel: channel_param(channel),
+      channel_archived?: is_struct(channel) and Channels.archived?(channel),
       agent: if(agent == "me" or (is_binary(agent) and Agents.get(agent)), do: agent),
       date: if(date == "custom" and is_nil(from) and is_nil(to), do: nil, else: date),
       from: if(date == "custom", do: from),
@@ -82,6 +89,10 @@ defmodule CanopyWeb.SearchLive do
       sort: if(params["sort"] == "newest", do: "newest", else: "best")
     }
   end
+
+  defp channel_param(:assistant), do: "assistant"
+  defp channel_param(%{id: id}), do: id
+  defp channel_param(_channel), do: nil
 
   defp date_param(value) when is_binary(value) do
     case Date.from_iso8601(value) do
@@ -137,7 +148,8 @@ defmodule CanopyWeb.SearchLive do
     %{results: results, counts: counts, total: total} =
       Search.search(state.q,
         sources: state.kind && [state.kind],
-        channel_ids: state.channel && [state.channel],
+        channel_ids: if(state.channel not in [nil, "assistant"], do: [state.channel]),
+        channel_kinds: if(state.channel == "assistant", do: ["pa"]),
         agent: if(state.agent == "me", do: :user, else: state.agent),
         from: date_range(state) |> elem(0),
         to: date_range(state) |> elem(1),
@@ -148,7 +160,7 @@ defmodule CanopyWeb.SearchLive do
         offset: offset
       )
 
-    results = with_usages(results)
+    results = results |> with_usages() |> with_chat_titles()
     shown = offset + length(results)
 
     socket
@@ -157,6 +169,23 @@ defmodule CanopyWeb.SearchLive do
     |> assign(:shown, shown)
     |> assign(:as_of, DateTime.utc_now())
     |> stream(:results, results, reset: offset == 0)
+  end
+
+  # A chat with the assistant is labelled by its title: its topic, else its
+  # first message (`Assistant.list_sessions/1`'s titles), read only when a
+  # page has an untitled chat on it.
+  defp with_chat_titles(results) do
+    untitled? = fn r -> r[:channel_kind] == "pa" and r.channel.topic in [nil, ""] end
+
+    if Enum.any?(results, untitled?) do
+      titles = Map.new(Assistant.list_sessions(), &{&1.id, &1.title})
+
+      Enum.map(results, fn r ->
+        if untitled?.(r), do: Map.put(r, :chat_title, titles[r.channel.id]), else: r
+      end)
+    else
+      results
+    end
   end
 
   defp date_range(%{date: nil}), do: {nil, nil}
@@ -271,7 +300,15 @@ defmodule CanopyWeb.SearchLive do
   defp markdown_file?(_document), do: false
 
   defp channel_label(%{kind: "dm"} = channel), do: Channels.dm_label(channel)
+
+  defp channel_label(%{kind: "pa", topic: topic}) when is_binary(topic) and topic != "",
+    do: "Assistant · " <> topic
+
+  defp channel_label(%{kind: "pa"}), do: "Assistant chat"
   defp channel_label(channel), do: "#" <> channel.name
+
+  defp chat_label(%{chat_title: title}) when is_binary(title), do: "Assistant · " <> title
+  defp chat_label(result), do: channel_label(result.channel)
 
   defp sender(%{agent: %{name: name}}, _user_name) when is_binary(name), do: "@" <> name
   defp sender(%{user: %{display_name: name}}, _user_name) when is_binary(name), do: name
@@ -296,10 +333,14 @@ defmodule CanopyWeb.SearchLive do
          end)}
       end
 
-    case Enum.filter(dms, shown?) do
-      [] -> groups
-      dms -> groups ++ [{"Direct messages", Enum.map(dms, &{Channels.dm_label(&1), &1.id})}]
-    end
+    groups =
+      case Enum.filter(dms, shown?) do
+        [] -> groups
+        dms -> groups ++ [{"Direct messages", Enum.map(dms, &{Channels.dm_label(&1), &1.id})}]
+      end
+
+    # One entry for every chat with the assistant, not one per session.
+    groups ++ [{"Assistant", [{"Assistant chats", "assistant"}]}]
   end
 
   defp agent_options(agents) do
@@ -610,6 +651,7 @@ defmodule CanopyWeb.SearchLive do
   end
 
   defp scope_name(%{state: %{channel: nil}}), do: ""
+  defp scope_name(%{state: %{channel: "assistant"}}), do: " in assistant chats"
 
   defp scope_name(%{state: %{channel: id}, repositories: repositories, dms: dms}) do
     case channel_name(Enum.flat_map(repositories, & &1.channels) ++ dms, id) do
@@ -658,6 +700,31 @@ defmodule CanopyWeb.SearchLive do
     >
       posted in chat <.icon name="hero-chevron-right-mini" class="size-3.5" />
     </.link>
+    """
+  end
+
+  # A message or turn in a chat with the assistant: it opens the bubble's
+  # window on that chat, not a channel page.
+  defp result(%{result: %{channel_kind: "pa", source: source}} = assigns)
+       when source in ~w(message turn) do
+    ~H"""
+    <button
+      type="button"
+      id={"result-#{@result.ref_id}"}
+      role="option"
+      phx-click={JS.dispatch("canopy:pa-open", detail: %{id: @result.channel.id})}
+      class="search-result flex w-full flex-col gap-1 px-4 py-3 text-left transition hover:bg-base-300/50 aria-selected:bg-primary/10"
+    >
+      <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-sm">
+        <CanopyWeb.AssistantComponents.pa_mark size={16} />
+        <span class="font-semibold">{chat_label(@result)}</span>
+        <span class="text-base-content/70">{sender(@result, @user_name)}</span>
+        <.ago at={@result.inserted_at} />
+      </div>
+      <p class="line-clamp-2 text-sm text-base-content/75 [&_mark]:rounded-sm [&_mark]:bg-warning/30 [&_mark]:px-0.5 [&_mark]:text-base-content [&_code]:rounded [&_code]:bg-base-300/60 [&_code]:px-1 [&_code]:font-mono [&_code]:text-[0.9em]">
+        {snippet(@result.snippet, @result.source == "message")}
+      </p>
+    </button>
     """
   end
 

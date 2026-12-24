@@ -70,7 +70,18 @@ defmodule CanopyWeb.ChannelLive do
   alias Canopy.Playbooks.{Run, Runs}
   alias Canopy.Runtime.{Activity, Commands}
   alias Canopy.Timeline.ActivityDetails
-  alias CanopyWeb.{Attachments, CostFormat, FileViewer, Nav, PlaybookComponents, PlaybookStart}
+
+  alias CanopyWeb.{
+    AssistantComponents,
+    AssistantScreen,
+    Attachments,
+    CostFormat,
+    FileViewer,
+    Nav,
+    PlaybookComponents,
+    PlaybookStart
+  }
+
   alias Canopy.Tasks.Task
 
   @page_size 100
@@ -172,7 +183,18 @@ defmodule CanopyWeb.ChannelLive do
   @viewer_keys ["id", "file", "in"]
 
   @impl true
-  def handle_params(%{"id" => id} = params, _uri, socket) do
+  # An assistant chat (a `pa` channel) lives in the bubble: its address opens
+  # the window there instead.
+  def handle_params(%{"id" => id} = params, uri, socket) do
+    if pa_session?(socket, id),
+      do: {:noreply, redirect(socket, to: ~p"/?#{[pa: id]}")},
+      else: channel_params(params, uri, socket)
+  end
+
+  defp pa_session?(%{assigns: %{channel: %{id: id}}}, id), do: false
+  defp pa_session?(_socket, id), do: match?(%{kind: "pa"}, Channels.get(id))
+
+  defp channel_params(%{"id" => id} = params, _uri, socket) do
     socket =
       case socket.assigns.channel do
         %{id: ^id} -> socket
@@ -183,7 +205,7 @@ defmodule CanopyWeb.ChannelLive do
 
     if params == socket.assigns.overlaid do
       # overlay/2's own patch, putting the whole URL in the address bar
-      {:noreply, assign(socket, :overlaid, nil)}
+      {:noreply, socket |> assign(:overlaid, nil) |> screen_thread()}
     else
       {params, socket} = overlay(params, socket)
       prev = socket.assigns.url_params
@@ -207,12 +229,21 @@ defmodule CanopyWeb.ChannelLive do
           do: socket,
           else: viewer_from_params(socket, params)
 
+      # `pa` (the assistant window's ?pa=) is the window's alone: the hook
+      # strips it, and a later patch must not put it back
       {:noreply,
        socket
        |> assign(:url_params, params)
-       |> assign(:base_params, Map.drop(params, ["file", "in", "attach"]))}
+       |> assign(:base_params, Map.drop(params, ["file", "in", "attach", "pa"]))
+       |> screen_thread()}
     end
   end
+
+  # The assistant's screen chip: an open thread adds its root to the
+  # channel's screen ("thread, N replies"). Nav has just pushed the page's
+  # default, without it.
+  defp screen_thread(socket),
+    do: AssistantScreen.put(socket, %{"extra" => %{"thread_id" => open_root(socket.assigns)}})
 
   # A tile's link carries only `file` and `in` (it sits in a streamed message,
   # which isn't re-rendered when the URL changes). Followed from a URL with
@@ -462,6 +493,7 @@ defmodule CanopyWeb.ChannelLive do
       editing_playbook?: false,
       editing_schedules?: false,
       editing_budget?: false,
+      editing_assistant?: false,
       taking_lock?: false
     )
   end
@@ -483,6 +515,7 @@ defmodule CanopyWeb.ChannelLive do
   # A header chip opens Details at its section, opening what it controls.
   defp open_section(socket, "spend"), do: assign(socket, :editing_budget?, true)
   defp open_section(socket, "playbook"), do: assign(socket, :editing_playbook?, true)
+  defp open_section(socket, "assistant"), do: assign(socket, :editing_assistant?, true)
   defp open_section(socket, _section), do: socket
 
   @doc false
@@ -697,6 +730,10 @@ defmodule CanopyWeb.ChannelLive do
     |> assign_spend(id)
     |> assign(:editing_schedules?, false)
     |> assign_schedules(id)
+    |> assign(:editing_assistant?, false)
+    |> assign(:pa_id, Canopy.Assistant.id())
+    |> assign(:added_by, Channels.added_by(id))
+    |> assign_decisions(:first)
     |> assign(:taking_lock?, false)
     |> assign(:editing_playbook?, false)
     |> assign_run()
@@ -1533,6 +1570,14 @@ defmodule CanopyWeb.ChannelLive do
        when type in ~w(member_added member_removed team_added),
        do: refresh_members(socket)
 
+  # The log in Details follows each decision, keeping how much of it shows.
+  defp react_to(socket, %{event_type: "assistant_decided"}),
+    do: assign_decisions(socket, socket.assigns.pa_decisions_shown)
+
+  # Set here, in another tab, or reset by removing the assistant.
+  defp react_to(socket, %{event_type: type}) when type in ~w(pa_mode_changed channel_renamed),
+    do: socket |> refresh_channel() |> refresh_members()
+
   defp react_to(socket, %{event_type: "channel_archived"}) do
     socket
     |> refresh_channel()
@@ -1584,6 +1629,19 @@ defmodule CanopyWeb.ChannelLive do
   defp refresh_channel(socket) do
     channel = Channels.get!(cid(socket))
     assign(socket, :channel, channel)
+  end
+
+  # The assistant's decision log for Details: the newest few, or (after
+  # "Show all") up to #{@all_decisions}.
+  @first_decisions 4
+  @all_decisions 50
+
+  defp assign_decisions(socket, shown) do
+    limit = if shown == :all, do: @all_decisions, else: @first_decisions
+
+    socket
+    |> assign(:pa_decisions, Canopy.Assistant.Decisions.list(cid(socket), limit: limit))
+    |> assign(:pa_decisions_shown, shown)
   end
 
   defp open_brief_form(socket, text) do
@@ -1643,6 +1701,7 @@ defmodule CanopyWeb.ChannelLive do
     |> assign(:member_names, Enum.map(members, & &1.name))
     |> assign(:addable_agents, Channels.addable_agents(cid(socket)))
     |> assign(:addable_teams, Teams.addable(cid(socket)))
+    |> assign(:added_by, Channels.added_by(cid(socket)))
     |> assign_here_audience(cid(socket))
   end
 
@@ -2012,6 +2071,22 @@ defmodule CanopyWeb.ChannelLive do
       end
 
     {:noreply, if(open?, do: show_details(socket), else: hide_details(socket))}
+  end
+
+  # The "answered for you" footer's "See the log": the Assistant row, open,
+  # scrolled to the decision (the whole log when it's further down).
+  def handle_event("open_details", %{"section" => "assistant", "decision" => id}, socket)
+      when is_binary(id) do
+    socket =
+      if Enum.any?(socket.assigns.pa_decisions.entries, &(&1.id == id)),
+        do: socket,
+        else: assign_decisions(socket, :all)
+
+    {:noreply,
+     socket
+     |> show_details()
+     |> open_section("assistant")
+     |> push_event("details:focus", %{section: "assistant", target: "pa-decision-" <> id})}
   end
 
   def handle_event("open_details", %{"section" => section}, socket) do
@@ -2696,6 +2771,32 @@ defmodule CanopyWeb.ChannelLive do
   def handle_event("toggle_budget", _params, socket),
     do: {:noreply, toggle_in_details(socket, :editing_budget?, "spend")}
 
+  def handle_event("toggle_assistant", _params, socket),
+    do: {:noreply, toggle_in_details(socket, :editing_assistant?, "assistant")}
+
+  # Only the user sets the mode: no agent tool changes it. Safe and All add
+  # the assistant as a member; the radios redraw from the channel, so a
+  # refused save snaps back.
+  def handle_event("set_pa_mode", %{"mode" => mode}, socket) when mode in ~w(off safe all) do
+    case Channels.set_pa_mode(socket.assigns.channel, mode) do
+      {:ok, channel} ->
+        {:noreply, socket |> assign(:channel, Channels.get!(channel.id)) |> refresh_members()}
+
+      # the radio the user pressed goes back to the saved mode: the server's
+      # render didn't change, so it has nothing to patch
+      {:error, _changeset} ->
+        {:noreply,
+         socket
+         |> put_flash(:error, "The assistant setting couldn't be saved.")
+         |> push_event("canopy:check", %{id: "pa-mode-#{socket.assigns.channel.pa_mode || "off"}"})}
+    end
+  end
+
+  def handle_event("set_pa_mode", _params, socket), do: {:noreply, socket}
+
+  def handle_event("show_all_decisions", _params, socket),
+    do: {:noreply, assign_decisions(socket, :all)}
+
   # Only the user changes a limit: this event has no agent counterpart.
   def handle_event("set_spend_limit", %{"spend_limit" => value}, socket) do
     case Channels.set_spend_limit(socket.assigns.channel, value) do
@@ -2730,7 +2831,7 @@ defmodule CanopyWeb.ChannelLive do
   def handle_event("add_member", %{"agent_id" => ""}, socket), do: {:noreply, socket}
 
   def handle_event("add_member", %{"agent_id" => agent_id}, socket) do
-    case Channels.add_agent(socket.assigns.channel, agent_id) do
+    case Channels.add_agent(socket.assigns.channel, agent_id, by: "user") do
       {:ok, _} -> {:noreply, refresh_members(socket)}
       {:error, _} -> {:noreply, put_flash(socket, :error, "Could not add that agent.")}
     end
@@ -3165,7 +3266,7 @@ defmodule CanopyWeb.ChannelLive do
               undo={@undo}
               class={[
                 "absolute bottom-3 left-1/2 w-max max-w-[calc(100vw-2rem)] rounded-2xl",
-                (@thread || @activity || @details?) && "max-lg:fixed max-lg:bottom-6 max-lg:z-40"
+                (@thread || @activity || @details?) && "max-lg:fixed max-lg:bottom-24 max-lg:z-40"
               ]}
             />
           </div>
@@ -3291,6 +3392,11 @@ defmodule CanopyWeb.ChannelLive do
           spent={@spent}
           spent_estimated={@spent_estimated}
           editing_budget?={@editing_budget?}
+          editing_assistant?={@editing_assistant?}
+          pa_decisions={@pa_decisions}
+          pa_decisions_shown={@pa_decisions_shown}
+          pa_name={Map.get(@names, @pa_id, "pa")}
+          added_by={@added_by}
           compact?={@compact?}
         />
       </div>
@@ -3621,6 +3727,19 @@ defmodule CanopyWeb.ChannelLive do
               title="The holder is waiting on your answer to a card"
             />
           </button>
+          <%!-- A standing warning while the assistant answers everything here;
+               opens its row in Details. The first thing HeaderFit drops. --%>
+          <button
+            :if={@channel.pa_mode == "all" and !@dm?}
+            type="button"
+            id="pa-all-chip"
+            class="inline-flex shrink-0 items-center gap-1 rounded-full bg-warning/15 px-2 py-0.5 text-xs font-medium text-warning hover:bg-warning/25 focus-visible:outline-2 focus-visible:outline-warning"
+            phx-click="open_details"
+            phx-value-section="assistant"
+            title="The assistant answers every question, sign-off and escalation in this channel"
+          >
+            <AssistantComponents.pa_mark size={16} /> PA: All
+          </button>
           <button
             :if={@run}
             type="button"
@@ -3810,27 +3929,39 @@ defmodule CanopyWeb.ChannelLive do
 
   attr :id, :string, required: true
   attr :key, :string, required: true
-  attr :icon, :string, required: true
+  attr :icon, :string, default: nil, doc: "a heroicon name, unless the `mark` slot draws one"
   attr :label, :string, required: true
   attr :open?, :boolean, default: false
   attr :click, :string, required: true
   attr :value_class, :any, default: nil
+  attr :tint?, :boolean, default: false, doc: "open, the row and its body sit in one tinted block"
+  slot :mark, doc: "drawn in place of the heroicon (the assistant's parrot)"
   slot :value
   slot :inner_block
 
   # A row of Details › Automation that opens its body in place.
   defp disclosure(assigns) do
     ~H"""
-    <div data-section={@key} class="scroll-mt-2 rounded-md">
+    <div
+      data-section={@key}
+      class={["scroll-mt-2 rounded-md", @tint? && @open? && "rounded-box bg-base-200"]}
+    >
       <button
         type="button"
         id={@id}
-        class="flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left text-[13px] hover:bg-base-200"
+        class={[
+          "flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left text-[13px]",
+          if(@tint? && @open?, do: "hover:bg-base-300/60", else: "hover:bg-base-200")
+        ]}
         phx-click={@click}
         aria-expanded={to_string(@open?)}
         aria-controls={@id <> "-body"}
       >
-        <.icon name={@icon} class="size-4 shrink-0 text-base-content/60" />
+        <%= if @mark != [] do %>
+          {render_slot(@mark)}
+        <% else %>
+          <.icon name={@icon} class="size-4 shrink-0 text-base-content/60" />
+        <% end %>
         <span class="shrink-0">{@label}</span>
         <span class={["ml-auto min-w-0 truncate text-xs text-base-content/50", @value_class]}>
           {render_slot(@value)}
@@ -3881,6 +4012,11 @@ defmodule CanopyWeb.ChannelLive do
   attr :spent, :float, default: 0.0
   attr :spent_estimated, :float, default: 0.0
   attr :editing_budget?, :boolean, default: false
+  attr :editing_assistant?, :boolean, default: false
+  attr :pa_decisions, :map, default: %{entries: [], total: 0}
+  attr :pa_decisions_shown, :atom, default: :first
+  attr :pa_name, :string, default: "pa", doc: "the assistant's handle (it may not be @pa)"
+  attr :added_by, :map, default: %{}, doc: "`Channels.added_by/1`: agent id => who added it"
   attr :compact?, :boolean, default: true
 
   # The channel's details in the side panel (the third kind, after a thread
@@ -3896,6 +4032,7 @@ defmodule CanopyWeb.ChannelLive do
     ~H"""
     <.side_panel id="details-panel" label="Channel details" close_click="close_panel">
       <:title>Channel details</:title>
+      <%!-- app.css pads the foot clear of the assistant's bubble --%>
       <div id="details-body" class="min-h-0 flex-1 overflow-y-auto text-[13px]">
         <.details_section
           id="details-task"
@@ -4017,6 +4154,7 @@ defmodule CanopyWeb.ChannelLive do
               queued={locks_queued(@locks, member.id)}
               steer={Map.get(@steers, member.id)}
               removable?={@editing_members? and member.id != @channel.owner_agent_id}
+              added_by={Map.get(@added_by, member.id)}
             />
           </ul>
           <.members_panel
@@ -4092,6 +4230,29 @@ defmodule CanopyWeb.ChannelLive do
                 </p>
                 <.schedule_list id="channel-schedules" schedules={@schedules} scope={:channel} />
               </div>
+            </.disclosure>
+            <.disclosure
+              :if={!@dm?}
+              id="edit-assistant"
+              key="assistant"
+              label="Assistant"
+              open?={@editing_assistant?}
+              tint?
+              click="toggle_assistant"
+              value_class={@channel.pa_mode == "all" && "text-warning"}
+            >
+              <:mark><AssistantComponents.pa_mark size={16} /></:mark>
+              <:value>
+                <span id="pa-mode-value">{pa_mode_value(@channel.pa_mode, @pa_decisions.total)}</span>
+              </:value>
+              <.assistant_panel
+                channel={@channel}
+                decisions={@pa_decisions}
+                shown={@pa_decisions_shown}
+                names={@names}
+                pa_name={@pa_name}
+                archived?={@archived?}
+              />
             </.disclosure>
             <.disclosure
               id="edit-budget-row"
@@ -4175,6 +4336,7 @@ defmodule CanopyWeb.ChannelLive do
   attr :queued, :list, default: []
   attr :steer, :map, default: nil
   attr :removable?, :boolean, default: false
+  attr :added_by, :string, default: nil, doc: "\"user\", the adding agent's id, or nil"
 
   # One agent in Details › Agents: its dot, name and status line (what it is
   # doing and for how long, the locks it holds or waits for, your messages it
@@ -4189,7 +4351,12 @@ defmodule CanopyWeb.ChannelLive do
       <Layouts.status_dot status={@status} />
       <div class="min-w-0 flex-1">
         <p class="flex min-w-0 items-center gap-1.5 text-[13px] font-medium">
+          <AssistantComponents.pa_mark :if={Agents.assistant?(@member)} size={16} />
           <span class="truncate">@{@member.name}</span>
+          <AssistantComponents.assistant_tag
+            :if={Agents.assistant?(@member)}
+            id={"member-#{@member.id}-assistant"}
+          />
           <span
             :if={@member.id == @channel.owner_agent_id}
             class="rounded-full bg-primary/10 px-1.5 text-[10px] font-medium uppercase tracking-wide text-primary"
@@ -4211,6 +4378,12 @@ defmodule CanopyWeb.ChannelLive do
             waiting on you
           </span>
           <span :if={@status != :awaiting_user}>{status_word(@status)}</span>
+          <span
+            :if={Agents.assistant?(@member) and @added_by}
+            id={"member-#{@member.id}-added-by"}
+          >
+            · {if @added_by == "user", do: "added by you", else: "added itself"}
+          </span>
           <%= if @since do %>
             <span aria-hidden="true">·</span>
             <.elapsed
@@ -4478,7 +4651,11 @@ defmodule CanopyWeb.ChannelLive do
         <select id="add-member-select" name="agent_id" class="select select-sm min-w-0 flex-1">
           <option value="">Add an agent…</option>
           <option :for={agent <- @addable} value={agent.id}>
-            @{agent.name}{if agent.role, do: " · " <> agent.role, else: ""}
+            <%= if Agents.assistant?(agent) do %>
+              @{agent.name} (assistant)
+            <% else %>
+              @{agent.name}{if agent.role, do: " · " <> agent.role, else: ""}
+            <% end %>
           </option>
         </select>
         <button type="submit" id="add-member" class="btn btn-sm btn-primary">Add</button>
@@ -4521,6 +4698,104 @@ defmodule CanopyWeb.ChannelLive do
 
   defp limit_reached?(%{spend_limit: limit}, spent) when is_number(limit), do: spent >= limit
   defp limit_reached?(_channel, _spent), do: false
+
+  # The Assistant row's value: "Off", or the mode and how many decisions.
+  defp pa_mode_value(mode, total) when mode in ["safe", "all"] do
+    label = if mode == "safe", do: "Safe", else: "All"
+    "#{label} · #{ngettext("1 decision", "%{count} decisions", total)}"
+  end
+
+  defp pa_mode_value(_mode, 0), do: "Off"
+
+  defp pa_mode_value(_mode, total),
+    do: "Off · #{ngettext("1 decision", "%{count} decisions", total)}"
+
+  @pa_mode_help %{
+    "off" => "Agents' questions, sign-offs and escalations wait for you, as they do today.",
+    "safe" =>
+      "Answers when the brief, the task or your earlier answers settle it, and the choice is easy to reverse. Never rejects work, and never touches spend or the final sign-off. Anything else waits for you, with a note.",
+    "all" =>
+      "Answers every question, sign-off and escalation in this channel, and flags the ones it was unsure about."
+  }
+
+  attr :channel, :map, required: true
+  attr :decisions, :map, required: true
+  attr :shown, :atom, required: true
+  attr :names, :map, required: true
+  attr :pa_name, :string, required: true
+  attr :archived?, :boolean, default: false
+
+  # Details › Automation › Assistant: Off / Safe / All, and the read-only log
+  # of what the assistant decided here. Only the user sets the mode.
+  defp assistant_panel(assigns) do
+    assigns =
+      assign(assigns,
+        mode: assigns.channel.pa_mode || "off",
+        help: @pa_mode_help
+      )
+
+    ~H"""
+    <div id="assistant-panel" class="flex flex-col gap-2">
+      <p class="text-xs text-base-content/60">
+        Lets @{@pa_name} answer agents in this channel for you.
+      </p>
+      <form
+        id="pa-mode-form"
+        phx-change="set_pa_mode"
+        class="join w-full"
+        aria-label="Assistant setting"
+      >
+        <input
+          :for={{value, label} <- [{"off", "Off"}, {"safe", "Safe"}, {"all", "All"}]}
+          type="radio"
+          name="mode"
+          value={value}
+          id={"pa-mode-#{value}"}
+          aria-label={label}
+          checked={@mode == value}
+          disabled={@archived?}
+          class={[
+            "join-item btn btn-sm flex-1 border-base-300 bg-base-100 font-medium transition-none",
+            "pa-mode-#{value}"
+          ]}
+        />
+      </form>
+      <p id="pa-mode-help" class="text-xs text-base-content/70">{@help[@mode]}</p>
+      <p class="text-[11px] text-base-content/50">
+        Permission prompts are never answered by the assistant, in any setting.
+      </p>
+
+      <div :if={@decisions.total > 0} class="mt-1">
+        <p class="text-[10px] font-semibold uppercase tracking-wider text-base-content/50">
+          Decisions <span class="font-normal normal-case tracking-normal">· newest first</span>
+        </p>
+        <ul id="pa-decisions" class="flex flex-col divide-y divide-base-300/70">
+          <AssistantComponents.decision_row
+            :for={d <- @decisions.entries}
+            decision={d}
+            names={@names}
+          />
+        </ul>
+        <button
+          :if={@shown != :all and @decisions.total > length(@decisions.entries)}
+          type="button"
+          id="pa-decisions-all"
+          class="mt-1 text-xs font-medium text-primary hover:underline"
+          phx-click="show_all_decisions"
+        >
+          Show all {@decisions.total}
+        </button>
+      </div>
+      <p
+        :if={@decisions.total == 0 and @mode != "off"}
+        id="pa-decisions-empty"
+        class="text-xs text-base-content/50"
+      >
+        No decisions yet.
+      </p>
+    </div>
+    """
+  end
 
   attr :channel, :map, required: true
 
@@ -5581,10 +5856,13 @@ defmodule CanopyWeb.ChannelLive do
       |> assign(:slash, slash_commands(assigns))
 
     ~H"""
+    <%!-- pr-[76px]: the assistant's bubble sits at the bottom right and
+         must never cover Send. --%>
     <div class={[
       "shrink-0 border-t border-base-300 bg-base-100 px-3 pb-2 pt-2",
       @main? && "sm:px-6 sm:pb-3",
       !@main? && "sm:px-4",
+      "pr-[76px]!",
       @class
     ]}>
       <%!-- Files travel through their own form: uploads need a phx-change, and

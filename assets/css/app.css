@@ -366,6 +366,7 @@
    data-hdr="stop"; data-hdr-label is a label that can go, data-hdr-detail a
    chip's detail, and data-hdr-short the agents button's short wording. */
 #channel-header [data-hdr-short] { display: none; }
+#channel-header[data-fit~="pa-chip"] #pa-all-chip,
 #channel-header[data-fit~="topic"] #channel-topic,
 #channel-header[data-fit~="rest-icons"] [data-hdr="rest"] [data-hdr-label],
 #channel-header[data-fit~="agents-short"] #agents-button [data-hdr-label],
@@ -588,3 +589,35 @@
   content: "Drop to remove from section"; display: block; padding: 0.125rem 0.5rem;
   font-size: 11px; color: color-mix(in oklab, var(--color-base-content) 55%, transparent);
 }
+
+/* The assistant (CanopyWeb.AssistantLive, AssistantComponents). Details ›
+   Assistant: Safe takes the primary colour when chosen, All the warning one. */
+.pa-mode-safe:checked { --btn-color: var(--color-primary); --btn-fg: var(--color-primary-content); background-color: var(--btn-color); border-color: var(--btn-color); }
+.pa-mode-all:checked { --btn-color: var(--color-warning); --btn-fg: var(--color-warning-content); background-color: var(--btn-color); border-color: var(--btn-color); }
+/* Tucked away (the "⋯" menu; ⌘J or a click brings it back): a navy pill
+   at the right edge with the parrot and the shortcut. The class sits on
+   <html>, set by the AssistantWindow hook. */
+.pa-key-other { display: none; }
+[data-platform="other"] .pa-key-mac { display: none; }
+[data-platform="other"] .pa-key-other { display: inline; }
+html.pa-tucked #pa-bubble:not([aria-expanded="true"]) {
+  right: 0; width: auto; height: 36px; gap: 0.375rem; padding: 0 0.625rem 0 0.375rem;
+  border-radius: 9999px 0 0 9999px; background: #12244A;
+}
+html.pa-tucked #pa-bubble:not([aria-expanded="true"]) .pa-bubble-mark { width: 24px; height: 24px; }
+html.pa-tucked #pa-bubble:not([aria-expanded="true"]) .pa-tuck-label { display: inline; }
+/* At phone width the open window fills the screen: toasts from the page
+   behind sit under its header, full width, as a banner, and the chat moves
+   down by their height (--toast-h, from the AutoDismiss hook) so nothing
+   hides beneath them. */
+@media (max-width: 639.98px) {
+  html:has(#pa-window) [role="alert"].toast { top: 3.25rem; left: 0.5rem; right: 0.5rem; width: auto; align-items: stretch; translate: none; }
+  html:has(#pa-window) [role="alert"].toast > .alert { width: 100%; max-width: none; }
+  #pa-scroll { margin-top: var(--toast-h, 0px); }
+}
+/* Details clears the assistant's bubble at the foot of the panel: the last
+   rows scroll above it, and so do rows scrolled into view (a log entry
+   opened from "See the log", focus moving down the list). */
+html:has(#pa-bubble) #details-body { padding-bottom: 6rem; scroll-padding-bottom: 6rem; }
+html.pa-tucked #pa-bubble:not([aria-expanded="true"]) #pa-held,
+html.pa-tucked #pa-bubble:not([aria-expanded="true"]) #pa-unread { top: -0.375rem; right: auto; left: -0.25rem; }

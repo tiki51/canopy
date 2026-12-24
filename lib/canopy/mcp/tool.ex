@@ -24,8 +24,11 @@ defmodule Canopy.MCP.Tool do
   def run(params, frame, fun) when is_function(fun, 2) do
     result =
       case Identity.resolve(params, frame) do
-        {:ok, ctx} -> fun.(ctx, params)
-        {:error, reason} -> {:error, reason}
+        {:ok, ctx} ->
+          with :ok <- pa_gate(ctx, fun, params), do: fun.(ctx, params)
+
+        {:error, reason} ->
+          {:error, reason}
       end
 
     case result do
@@ -34,6 +37,184 @@ defmodule Canopy.MCP.Tool do
       {:error, reason} when is_binary(reason) -> error(reason, frame)
     end
   end
+
+  # -- The personal assistant's turn gate -------------------------------------
+
+  alias Canopy.MCP.Tools
+
+  # what any assistant turn may call
+  @read_tools [
+    Tools.ChannelGet,
+    Tools.ChannelsList,
+    Tools.MessagesRead,
+    Tools.MessageGet,
+    Tools.MessagesSearch,
+    Tools.TaskGet,
+    Tools.DocumentsList,
+    Tools.DocumentGet,
+    Tools.SchedulesList,
+    Tools.PlaybooksList,
+    Tools.PlaybookGet,
+    Tools.AgentsList,
+    Tools.MemoryRead,
+    Tools.NotesRead,
+    Tools.LocksList,
+    Tools.CostsReport,
+    Tools.HandoffGet,
+    Tools.Pass,
+    Tools.Permission
+  ]
+
+  # what a mention turn may also do, in its own channel only
+  @reply_tools [Tools.MessageSend, Tools.ThreadReply, Tools.React]
+
+  @mention_refusal "Changes go through the assistant chat (⌘J): ask the user there."
+  @decision_refusal "A decision turn can only read and call canopy_assistant_decide."
+
+  def read_tools, do: @read_tools
+
+  @doc """
+  What kind of turn the personal assistant is in: `:session` in its own
+  chat, `:mention` for a turn the user's own message started (their `@pa`
+  in a channel), else `:decision`, the strictest: a decision wake, no turn
+  found, or any other trigger (a schedule, a watch, a lock). Not meaningful
+  for other agents.
+  """
+  def pa_turn(ctx), do: ctx |> pa_turn_info() |> elem(0)
+
+  # the turn's kind and, for a decision turn, what it may do: `refs` (the
+  # asks it was woken for; nil, for any, only from the test hook) and
+  # `reply?` (the user's own message merged in, so it may also reply in its
+  # channel)
+  defp pa_turn_info(%{channel: %{kind: "pa"}}), do: {:session, %{}}
+
+  defp pa_turn_info(%{channel: channel, session: session}) do
+    case Canopy.Runtime.turn_info(channel.id, session.id) do
+      %{trigger: "user"} -> {:mention, %{}}
+      %{} = info -> {:decision, %{refs: info.pa_refs, reply?: info.pa_reply?}}
+      nil -> {:decision, %{refs: [], reply?: false}}
+    end
+  end
+
+  @doc """
+  Refuses a decision on an ask the personal assistant's turn wasn't woken
+  for (one pending before the mode was switched on, say).
+  """
+  def pa_check_ref(ctx, ref) do
+    case pa_turn_info(ctx) do
+      {:decision, %{refs: refs}} when is_list(refs) ->
+        if ref in refs, do: :ok, else: {:error, "you were woken to decide #{woken_for(refs)}"}
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp woken_for([]), do: "nothing in this turn"
+  defp woken_for(refs), do: Enum.join(refs, ", ") <> ", not this ask"
+
+  defp pa_gate(%{agent: %{kind: "assistant"}} = ctx, fun, params) do
+    {:module, module} = Function.info(fun, :module)
+
+    case pa_turn_info(ctx) do
+      {:session, _} ->
+        :ok
+
+      {:decision, %{reply?: reply?}} ->
+        cond do
+          module in @read_tools or module == Tools.AssistantDecide -> :ok
+          reply? and module in @reply_tools and own_channel?(ctx, module, params) -> :ok
+          true -> {:error, @decision_refusal}
+        end
+
+      {:mention, _} ->
+        cond do
+          module in @read_tools -> :ok
+          module in @reply_tools and own_channel?(ctx, module, params) -> :ok
+          true -> {:error, @mention_refusal}
+        end
+    end
+  end
+
+  defp pa_gate(_ctx, _fun, _params), do: :ok
+
+  defp own_channel?(ctx, Tools.MessageSend, params),
+    do:
+      blank_to_nil(param(params, :channel)) in [
+        nil,
+        ctx.channel.id,
+        ctx.channel.name,
+        "#" <> ctx.channel.name
+      ]
+
+  defp own_channel?(ctx, _module, params) do
+    id = param(params, :message_id) || param(params, :message)
+
+    case is_binary(id) && Canopy.Messages.get(id) do
+      %{channel_id: channel_id} -> channel_id == ctx.channel.id
+      _ -> false
+    end
+  end
+
+  defp param(params, key), do: Map.get(params, key) || Map.get(params, to_string(key))
+
+  @doc """
+  Refuses a caller other than the personal assistant, and with
+  `session_only: true` an assistant outside its own chat.
+  """
+  def assistant_only(ctx, opts \\ []) do
+    cond do
+      ctx.agent.kind != "assistant" ->
+        {:error, "only the personal assistant can use this tool"}
+
+      opts[:session_only] && ctx.channel.kind != "pa" ->
+        {:error, @mention_refusal}
+
+      true ->
+        :ok
+    end
+  end
+
+  @doc """
+  The personal assistant's change from its chat: records an
+  `assistant_change` receipt per change in the session, and returns the
+  labels as the tool's text.
+  """
+  def pa_receipts(%{channel: session}, {:ok, receipts}) when is_list(receipts) do
+    Enum.each(receipts, &Canopy.Assistant.Confirmations.record_change(session.id, &1))
+
+    case receipts do
+      [] -> {:ok, "Nothing changed."}
+      _ -> {:ok, Enum.map_join(receipts, "; ", & &1["label"]) <> "."}
+    end
+  end
+
+  def pa_receipts(_ctx, {:error, reason}), do: {:error, reason}
+
+  @doc "Queues a confirm card for a destructive change (`Canopy.Assistant.Confirmations.request/2`)."
+  def pa_confirm(ctx, attrs), do: Canopy.Assistant.Confirmations.request(ctx, attrs)
+
+  @doc "A section of a repository's sidebar by name (any case)."
+  def resolve_section(repository, name) do
+    case blank_to_nil(name) && Canopy.Channels.Sections.find_by_name(repository.id, name) do
+      %Canopy.Channels.Section{} = section -> {:ok, section}
+      _ -> {:error, "no section #{inspect(name)} in #{repository.name}"}
+    end
+  end
+
+  @doc "A playbook by name or id."
+  def resolve_playbook(ref) do
+    ref = blank_to_nil(ref)
+
+    case ref && (Canopy.Playbooks.get_by_name(ref) || Canopy.Playbooks.get(ref)) do
+      %Canopy.Playbooks.Playbook{} = playbook -> {:ok, playbook}
+      _ -> {:error, "no playbook #{inspect(ref)}; canopy_playbooks_list shows them"}
+    end
+  end
+
+  @doc "True when the caller is the personal assistant in its own chat."
+  def pa_session?(%{agent: %{kind: "assistant"}, channel: %{kind: "pa"}}), do: true
+  def pa_session?(_ctx), do: false
 
   @doc "A text result followed by an image content block (base64 `data`)."
   def reply_with_image(text, data, mime, frame) do
@@ -52,6 +233,58 @@ defmodule Canopy.MCP.Tool do
   own channel. Otherwise the value is a channel id or name inside the caller's
   repository, and the caller must be a member.
   """
+  def resolve_channel(ctx, value, opts)
+
+  def resolve_channel(%{agent: %{kind: "assistant"}} = ctx, value, opts) do
+    if opts[:reach] do
+      case blank_to_nil(value) do
+        nil -> {:ok, ctx.channel}
+        ref -> reach_channel(ref)
+      end
+    else
+      resolve_channel(ctx, value)
+    end
+  end
+
+  def resolve_channel(ctx, value, _opts), do: resolve_channel(ctx, value)
+
+  # The assistant's reach: any channel in any repository, by `name` (unique
+  # across repositories), `repo/name` or id; never one of its chats.
+  defp reach_channel(ref) do
+    ref = String.trim_leading(ref, "#")
+
+    found =
+      cond do
+        String.starts_with?(ref, "ch_") ->
+          List.wrap(Channels.get(ref))
+
+        String.contains?(ref, "/") ->
+          [repo, name] = String.split(ref, "/", parts: 2)
+
+          case Enum.find(Repositories.list(), &(&1.name == repo or &1.id == repo)) do
+            nil -> []
+            repository -> List.wrap(Channels.get_by_name(repository.id, name))
+          end
+
+        true ->
+          Repositories.list() |> Enum.flat_map(&List.wrap(Channels.get_by_name(&1.id, ref)))
+      end
+      |> Enum.reject(&(&1.kind == "pa"))
+
+    case found do
+      [channel] ->
+        {:ok, channel}
+
+      [] ->
+        {:error, "unknown channel ##{ref}"}
+
+      many ->
+        {:error,
+         "##{ref} is in several projects; name one: " <>
+           Enum.map_join(many, ", ", &"#{&1.repository.name}/#{&1.name}")}
+    end
+  end
+
   def resolve_channel(ctx, nil), do: {:ok, ctx.channel}
 
   def resolve_channel(ctx, value) when is_binary(value) do
@@ -94,6 +327,19 @@ defmodule Canopy.MCP.Tool do
   repository, in a channel the caller belongs to. `{:ok, message}` (with the
   usual preloads) or a one-line error.
   """
+  def readable_message(%{agent: %{kind: "assistant"}} = ctx, id, opts) do
+    if opts[:reach] do
+      case blank_to_nil(id) && Canopy.Messages.get(id) do
+        %Canopy.Messages.Message{} = message -> {:ok, message}
+        _ -> {:error, "unknown message #{inspect(id)}"}
+      end
+    else
+      readable_message(ctx, id)
+    end
+  end
+
+  def readable_message(ctx, id, _opts), do: readable_message(ctx, id)
+
   def readable_message(ctx, id) do
     with %Canopy.Messages.Message{} = message <- blank_to_nil(id) && Canopy.Messages.get(id),
          channel = Channels.get!(message.channel_id),
@@ -170,12 +416,17 @@ defmodule Canopy.MCP.Tool do
   `{:ok, agents, teams}`: the agents named directly and the teams named (an
   agent wins a name collision). `except:` drops one agent id (the caller)
   from the direct list. Unknown names and deactivated agents are errors;
-  duplicates collapse.
+  duplicates collapse. Naming the personal assistant is an error unless
+  `caller:` is its own id, or `allow_assistant: true` (a removal).
   """
   def resolve_members(nil, _opts), do: {:ok, [], []}
 
   def resolve_members(value, opts) when is_binary(value) do
     except = Keyword.get(opts, :except)
+    # the personal assistant is named only by itself (`caller:` an agent id)
+    caller = Keyword.get(opts, :caller, :none)
+    # removing it is allowed (`allow_assistant: true`)
+    allow_pa? = Keyword.get(opts, :allow_assistant, false)
 
     value
     |> String.split([",", " "], trim: true)
@@ -188,6 +439,9 @@ defmodule Canopy.MCP.Tool do
 
         %{active: false} ->
           {:halt, {:error, "#{ref} is deactivated"}}
+
+        %Agents.Agent{kind: "assistant"} = agent when not allow_pa? and caller != agent.id ->
+          {:halt, {:error, "@#{agent.name} can only be added by the user"}}
 
         %Agents.Agent{} = agent ->
           {:cont, {:ok, agents ++ [agent], teams}}
@@ -228,6 +482,9 @@ defmodule Canopy.MCP.Tool do
       cond do
         agent.id == ctx.agent.id ->
           {:error, "cannot #{verb} to yourself"}
+
+        agent.kind == "assistant" ->
+          {:error, "@#{agent.name} is the user's assistant; you can't #{verb} to it"}
 
         not Channels.member?(channel, agent) ->
           {:error, "@#{agent.name} is not a member of ##{channel.name}"}

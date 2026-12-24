@@ -164,7 +164,8 @@ defmodule Canopy.Engine.ClaudeCode do
     with {:ok, _pid} <-
            start_turn(ctx, state, session, agent, blocks,
              system: prompt.system,
-             profile: Map.get(prompt, :profile, :main)
+             profile: Map.get(prompt, :profile, :main),
+             restrict: Map.get(prompt, :restrict)
            ) do
       {:ok, %{attachments: attached}}
     end
@@ -467,6 +468,7 @@ defmodule Canopy.Engine.ClaudeCode do
           permission_prompt_tool: @permission_tool,
           permission_mode: Map.get(agent, :permission_mode) || "default",
           allowed_tools: allowed_tools(agent) ++ Prompts.always_list(sid),
+          disallowed_tools: disallowed_tools(agent, opts[:restrict]),
           max_budget_usd: settings.claude_max_budget_usd,
           config_dir: config_dir,
           mcp_tool_timeout_ms: config(:mcp_tool_timeout_ms, @default_mcp_tool_timeout_ms),
@@ -536,6 +538,28 @@ defmodule Canopy.Engine.ClaudeCode do
     :exit, reason ->
       Logger.warning("Claude Code: could not save the session cost total: #{inspect(reason)}")
       :error
+  end
+
+  # The personal assistant asks in plain text and doesn't touch code, unless
+  # the user allowed a tool on its page; a decision turn (`restrict:
+  # :read_only`) changes nothing, whatever its settings. Other agents never
+  # see the assistant's own tools.
+  @assistant_disallowed ~w(AskUserQuestion Bash Edit Write NotebookEdit)
+  @read_only_disallowed ~w(Bash Edit Write NotebookEdit WebFetch)
+
+  @doc false
+  def disallowed_tools(agent, restrict \\ nil)
+
+  def disallowed_tools(%{kind: "assistant"} = agent, restrict) do
+    allowed = Agent.allowed_tools_list(agent)
+    defaults = Enum.reject(@assistant_disallowed, &(&1 in allowed))
+    read_only = if restrict == :read_only, do: @read_only_disallowed, else: []
+    Enum.uniq(defaults ++ read_only)
+  end
+
+  def disallowed_tools(_agent, restrict) do
+    read_only = if restrict == :read_only, do: @read_only_disallowed, else: []
+    read_only ++ Enum.map(Canopy.MCP.Server.assistant_only_tools(), &"mcp__canopy__#{&1}")
   end
 
   # The agent's own allowance, else the default set; the Canopy tools always.

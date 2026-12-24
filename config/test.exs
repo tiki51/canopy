@@ -99,3 +99,7 @@ config :canopy, :playbook_sharing,
 # A channel that goes quiet says so at once (Canopy.Runtime.ChannelServer's
 # quiet check), so tests assert on the signal without waiting.
 config :canopy, :quiet_ms, 0
+
+# MCP tests stand a turn's trigger in for the personal assistant's turn gate
+# (Canopy.Runtime.turn_trigger/2, app env :turn_trigger_hook).
+config :canopy, :turn_trigger_hook?, true

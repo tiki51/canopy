@@ -78,6 +78,10 @@ defmodule CanopyWeb.Layouts do
   # The Canopy shell: a narrow workspace rail, the channels/agents sidebar, and the
   # main column. Every LiveView renders inside it; sidebar data comes from CanopyWeb.Nav.
   def app(assigns) do
+    # The assistant lives in its bubble, not in the AGENTS list or the DM picker.
+    assigns =
+      assign(assigns, :listed_agents, Enum.reject(assigns.agents, &Canopy.Agents.assistant?/1))
+
     ~H"""
     <%!-- Exactly the viewport; the page itself never scrolls, only the
          columns inside do. Positioned and clipped, so an absolutely
@@ -304,7 +308,7 @@ defmodule CanopyWeb.Layouts do
             </.link>
           </div>
           <ul class="flex flex-col gap-px px-2 pb-4">
-            <%= for {group, agents} <- Canopy.Agents.grouped(@agents) do %>
+            <%= for {group, agents} <- Canopy.Agents.grouped(@listed_agents) do %>
               <li
                 :if={group}
                 id={"sidebar-group-#{group_slug(group)}"}
@@ -350,7 +354,7 @@ defmodule CanopyWeb.Layouts do
                 </.link>
               </li>
             <% end %>
-            <li :if={@agents == []} class="px-2 text-xs text-base-content/60">no agents</li>
+            <li :if={@listed_agents == []} class="px-2 text-xs text-base-content/60">no agents</li>
           </ul>
         </aside>
       </div>
@@ -364,7 +368,7 @@ defmodule CanopyWeb.Layouts do
         module={CanopyWeb.DmPicker}
         id="dm-picker-component"
         repositories={@repositories}
-        agents={@agents}
+        agents={@listed_agents}
         current_repository_id={@current_repository_id}
       />
 
@@ -403,6 +407,14 @@ defmodule CanopyWeb.Layouts do
       live_render(@socket, CanopyWeb.OnboardingLive, id: "setup", session: %{"step" => @setup})}
 
     <.flash_group flash={@flash} />
+
+    <%!-- The personal assistant's bubble and window (CanopyWeb.AssistantLive),
+         outside the shell so the setup modal's inert doesn't reach it. Sticky:
+         the same process and DOM through every live navigation. Hidden, never
+         removed, behind the setup modal: unrendering it would end it. --%>
+    <div :if={@socket} id="pa-root" class={@setup && "hidden"}>
+      {live_render(@socket, CanopyWeb.AssistantLive, id: "assistant", sticky: true)}
+    </div>
 
     <%!-- The sidebar's row and section menu (built by SidebarChannels on
          each open; popover="auto" puts it in the top layer) and the Undo

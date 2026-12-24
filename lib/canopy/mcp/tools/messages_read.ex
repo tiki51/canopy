@@ -39,7 +39,7 @@ defmodule Canopy.MCP.Tools.MessagesRead do
   @impl true
   def execute(params, frame) do
     Tool.run(params, frame, fn ctx, params ->
-      with {:ok, channel} <- Tool.resolve_channel(ctx, Map.get(params, :channel)) do
+      with {:ok, channel} <- Tool.resolve_channel(ctx, Map.get(params, :channel), reach: true) do
         limit = Tool.clamp_limit(Map.get(params, :limit), @default_limit, @max_limit)
 
         opts =

@@ -10,6 +10,7 @@
 // nobody waits: Details has the agents). Past the last level, the name
 // truncates further.
 const STEPS = [
+  "pa-chip",      // the "PA: All" warning chip hides (Details has the setting)
   "topic",        // the topic hides
   "rest-icons",   // Changes and Details drop their labels
   "agents-short", // "4 agents" hides; "1 waiting on you" becomes "1 waiting"

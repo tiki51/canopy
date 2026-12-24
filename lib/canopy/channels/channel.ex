@@ -8,7 +8,8 @@ defmodule Canopy.Channels.Channel do
   @foreign_key_type :string
 
   @statuses ~w(open archived)
-  @kinds ~w(channel dm)
+  @kinds ~w(channel dm pa)
+  @pa_modes ~w(off safe all)
   @name_regex ~r/^[a-z0-9][a-z0-9_-]*$/
 
   @type t :: %__MODULE__{}
@@ -30,6 +31,10 @@ defmodule Canopy.Channels.Channel do
     # set when the user chose to keep the channel open after its task was
     # done, so the archive offer never comes back
     field :archive_offer_dismissed_at, :utc_datetime_usec
+    # whether the personal assistant answers for the user here: off, safe or
+    # all. Not in `changeset/2`: only `Canopy.Channels.set_pa_mode/2` (and
+    # removing the assistant) change it.
+    field :pa_mode, :string, default: "off"
 
     belongs_to :repository, Canopy.Repositories.Repository
     # the sidebar section; nil for the top of the project. Not in
@@ -50,6 +55,7 @@ defmodule Canopy.Channels.Channel do
 
   def statuses, do: @statuses
   def kinds, do: @kinds
+  def pa_modes, do: @pa_modes
 
   @doc "The most characters a brief may hold; it is never truncated."
   def brief_max, do: @brief_max

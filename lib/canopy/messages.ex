@@ -513,7 +513,11 @@ defmodule Canopy.Messages do
   not removed here; resolution drops it at post time.
   """
   def here_audience(channel_id) when is_binary(channel_id) do
-    channel_id |> Canopy.Channels.members() |> Enum.split_with(& &1.active)
+    channel_id
+    |> Canopy.Channels.members()
+    # @here never wakes the personal assistant
+    |> Enum.reject(&(&1.kind == "assistant"))
+    |> Enum.split_with(& &1.active)
   end
 
   @doc "The message's `\"here\"` entry in `team_mentions` (see `resolve_mentions/2`), or nil."
@@ -558,7 +562,11 @@ defmodule Canopy.Messages do
       Multi.new()
       |> message_steps(:message, %Message{id: Keyword.get(opts, :id)}, attrs, document_ids)
       |> Timeline.multi_record(:event, fn changes ->
-        event_attrs(Map.fetch!(changes, :message), document_ids, %{})
+        event_attrs(
+          Map.fetch!(changes, :message),
+          document_ids,
+          Keyword.get(opts, :extra_payload, %{})
+        )
       end)
       # before the broadcast, so a view that hears of the reply sees the follow
       |> Multi.run(:follow, fn repo, %{message: message} ->

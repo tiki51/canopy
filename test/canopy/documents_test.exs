@@ -1,5 +1,6 @@
 defmodule Canopy.DocumentsTest do
-  use Canopy.DataCase, async: true
+  # not async: its first tests met "Database busy" while the run starts up
+  use Canopy.DataCase, async: false
 
   import Canopy.Fixtures
 

@@ -1433,7 +1433,7 @@ defmodule Canopy.Playbooks.RunsTest do
       assert Enum.all?(docs, &Canopy.Documents.get(&1.id))
     end
 
-    test "a file deleted after the check fails the commit with the same reason", ctx do
+    test "a file deleted after the check fails the commit with the same reason" do
       doc = doc!("late.md")
       assert {:ok, [_]} = Runs.recheck_documents(Repo, [doc.id])
       {:ok, _} = Canopy.Documents.delete(doc)

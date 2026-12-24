@@ -208,10 +208,11 @@ defmodule Canopy.Playbooks.Runs do
       unless new?, do: join_roster(run.channel_id, team, roster, coordinator, by)
       after_change(run)
 
-      # The coordinator learns of the run: an agent that started it here is
-      # in its own turn already; anyone else (the user, a watch) or a new
-      # channel needs a wake. Only the user's own start resets the chatter budget.
-      if new? or is_nil(by) do
+      # The coordinator learns of the run: a coordinator that started it here
+      # is in its own turn already; anyone else (the user, a watch, the
+      # assistant, another agent) or a new channel needs a wake. Only the
+      # user's own start resets the chatter budget.
+      if new? or by != coordinator.id do
         args = started_args(run, definition, new?)
 
         wake(run, Prompts.playbook_started(args),
@@ -280,6 +281,9 @@ defmodule Canopy.Playbooks.Runs do
   end
 
   defp check_documents(_ids), do: {:ok, []}
+
+  defp check_active(%Agent{kind: "assistant", name: name}, what),
+    do: {:error, "#{what} can't be @#{name}, the personal assistant"}
 
   defp check_active(%Agent{active: true}, _what), do: :ok
   defp check_active(%Agent{name: name}, what), do: {:error, "#{what} @#{name} is deactivated"}
@@ -384,13 +388,13 @@ defmodule Canopy.Playbooks.Runs do
   defp fill_role(role, definition, team, members, labels, overrides) do
     case role_candidate(role, definition, members, labels, overrides) do
       {:agent, agent} ->
-        {:ok, agent}
+        check_not_assistant(agent, role)
 
       {:named, name} ->
         case Agents.get_by_name(name) do
           nil -> {:error, "no agent @#{name} for role #{role}; fix it with assign"}
           %Agent{active: false} -> {:error, "@#{name} (role #{role}) is deactivated; use assign"}
-          agent -> {:ok, agent}
+          agent -> check_not_assistant(agent, role)
         end
 
       :none ->
@@ -399,6 +403,12 @@ defmodule Canopy.Playbooks.Runs do
         {:error, "nobody fills role #{role}#{where}; start again with assign: \"#{role}=@agent\""}
     end
   end
+
+  # The personal assistant answers for the user; it never owns a step.
+  defp check_not_assistant(%Agent{kind: "assistant", name: name}, role),
+    do: {:error, "@#{name} is the personal assistant and can't fill role #{role}; use assign"}
+
+  defp check_not_assistant(agent, _role), do: {:ok, agent}
 
   # Who a role falls to: an override, a team member whose role label is the
   # role, a team member named like it, then the playbook's default.
@@ -743,6 +753,7 @@ defmodule Canopy.Playbooks.Runs do
     |> case do
       {:ok, %{plan: {_multi, what}} = changes} ->
         broadcast_events(changes)
+        changes |> closed_cards() |> Canopy.Assistant.Decisions.card_closed()
         run = get!(id)
         after_change(run)
         {:ok, run, what}
@@ -1124,22 +1135,33 @@ defmodule Canopy.Playbooks.Runs do
   answered"`), `:choice` (the chosen option, `%{"label", "description"}`)
   and `:choice_index`. Without `:signoff`, the step's pending card, if any,
   is resolved; a step with none is approved all the same.
+
+  `:by` is the personal assistant's footer (`%{"by" => "assistant",
+  "answered_by", "pa_decision_id", "pa_reason"}`) when it answers for the
+  user: the card's `signoff_resolved` carries it, the prompt says so, and
+  the wake doesn't reset the chatter budget.
   """
   def approve(%Run{} = run, note \\ nil, opts \\ []) do
     note = blank_to_nil(note)
     approved = current_step(run)
     choice = opts[:choice]
+    footer = footer(opts[:by])
 
     run
     |> transition(fn run ->
       with :ok <- check_awaiting(run),
            {:ok, step} <- fetch_current(run),
            {:ok, card} <- step_signoff(step, opts[:signoff]) do
-        next =
-          Enum.find(run.steps, &(&1.step_id == step.approval_next)) ||
-            Enum.find(run.steps, &(&1.position == step.position + 1))
-
-        approve_multi(run, step, next, note, card, choice, opts[:choice_index])
+        approve_multi(
+          run,
+          step,
+          next_step(run, step),
+          note,
+          card,
+          choice,
+          opts[:choice_index],
+          footer
+        )
       end
     end)
     |> case do
@@ -1149,8 +1171,9 @@ defmodule Canopy.Playbooks.Runs do
           Prompts.playbook_approved(
             approval_args(run, approved, note, what)
             |> Map.put(:choice, choice)
+            |> Map.put(:by_assistant, assistant_name(footer))
           ),
-          reset: true
+          reset: is_nil(footer)
         )
 
         {:ok, run, what}
@@ -1175,7 +1198,34 @@ defmodule Canopy.Playbooks.Runs do
     end
   end
 
-  defp approve_multi(run, step, next, note, card, choice, choice_index) do
+  @doc """
+  The step approving `step` moves the run to: the one the coordinator asked
+  for (`approval_next`), else the following position; nil when approving it
+  completes the run.
+  """
+  def next_step(%Run{steps: steps}, %Step{} = step) when is_list(steps) do
+    Enum.find(steps, &(&1.step_id == step.approval_next)) ||
+      Enum.find(steps, &(&1.position == step.position + 1))
+  end
+
+  def next_step(%Run{} = run, step), do: run |> preload() |> next_step(step)
+
+  @doc "Whether approving `step` would complete the run (`next_step/2` is nil)."
+  def final_step?(%Run{} = run, %Step{} = step), do: is_nil(next_step(run, step))
+
+  defp footer(%{"by" => "assistant"} = footer), do: footer
+  defp footer(_), do: nil
+
+  defp assistant_name(nil), do: nil
+
+  defp assistant_name(%{"answered_by" => id}) do
+    case id && Canopy.Agents.get(id) do
+      %{name: name} -> name
+      _ -> "pa"
+    end
+  end
+
+  defp approve_multi(run, step, next, note, card, choice, choice_index, footer) do
     now = DateTime.utc_now()
     label = choice && choice["label"]
     result = signed_result(step.result, label, note)
@@ -1196,7 +1246,8 @@ defmodule Canopy.Playbooks.Runs do
         status: "accepted",
         choice: label,
         choice_index: label && choice_index,
-        note: note
+        note: note,
+        footer: footer
       })
       |> Timeline.multi_record(:approval_event, fn _ ->
         event(run, nil, "playbook_approval_resolved", %{
@@ -1276,10 +1327,12 @@ defmodule Canopy.Playbooks.Runs do
   The user rejects the step held for approval (all its options, when the
   card has some): it is active again, and the coordinator is woken with the
   note, which is optional, to advance (`next:`) to the step that fits it.
-  Resets the chatter budget. `opts`: `:signoff`, as for `approve/3`.
+  Resets the chatter budget. `opts`: `:signoff` and `:by`, as for
+  `approve/3`.
   """
   def request_changes(%Run{} = run, note, opts \\ []) do
     note = blank_to_nil(note)
+    footer = footer(opts[:by])
 
     with {:ok, run, what} <-
            transition(run, fn run ->
@@ -1299,7 +1352,11 @@ defmodule Canopy.Playbooks.Runs do
                    :current,
                    Step.changeset(step, %{status: "active", approval_next: nil})
                  )
-                 |> resolve_signoff(card, run, %{status: "rejected", note: note})
+                 |> resolve_signoff(card, run, %{
+                   status: "rejected",
+                   note: note,
+                   footer: footer
+                 })
                  |> Timeline.multi_record(:event, fn _ ->
                    event(run, nil, "playbook_approval_resolved", %{
                      "step" => step.step_id,
@@ -1322,9 +1379,13 @@ defmodule Canopy.Playbooks.Runs do
         run,
         Prompts.playbook_changes_requested(
           approval_args(run, step, note, :changes_requested)
-          |> Map.merge(%{rejected_all: rejected_all, on_reject: on_reject(run, step)})
+          |> Map.merge(%{
+            rejected_all: rejected_all,
+            on_reject: on_reject(run, step),
+            by_assistant: assistant_name(footer)
+          })
         ),
-        reset: true
+        reset: is_nil(footer)
       )
 
       {:ok, run, :changes_requested}
@@ -1845,6 +1906,15 @@ defmodule Canopy.Playbooks.Runs do
     |> Enum.filter(fn {_key, value} -> match?(%Timeline.Event{}, value) end)
     |> Enum.sort_by(fn {_key, event} -> event.id end)
     |> Enum.each(fn {_key, event} -> Timeline.broadcast(event) end)
+  end
+
+  # the sign-off cards a transition answered or withdrew, after its commit
+  defp closed_cards(changes) do
+    Enum.flat_map(changes, fn
+      {:signoff, %SignoffRequest{id: id}} -> [id]
+      {{:signoff_withdrawn, id}, _} -> [id]
+      _ -> []
+    end)
   end
 
   defp after_change(%Run{} = run) do

@@ -5,7 +5,7 @@
 // keeps its own meaning.
 //
 // In Details, "details:focus" (a header chip) scrolls a section into view and
-// flashes it.
+// flashes it, or one row in it ({target}).
 const SidePanel = {
   mounted() {
     this.onKeydown = e => {
@@ -17,10 +17,14 @@ const SidePanel = {
     }
     this.el.addEventListener("keydown", this.onKeydown)
 
-    this.handleEvent("details:focus", ({section}) => {
-      const target = this.el.querySelector(`[data-section="${CSS.escape(section)}"]`)
+    // `target` (an element id inside the section, such as one row of the
+    // assistant's decision log) is scrolled to and flashed instead.
+    this.handleEvent("details:focus", ({section, target: id}) => {
+      const row = id && document.getElementById(id)
+      const target = (row && this.el.contains(row) && row) ||
+        this.el.querySelector(`[data-section="${CSS.escape(section)}"]`)
       if (!target) return
-      target.scrollIntoView({block: "start"})
+      target.scrollIntoView({block: row ? "center" : "start"})
       target.classList.remove("details-flash")
       void target.offsetWidth
       target.classList.add("details-flash")
