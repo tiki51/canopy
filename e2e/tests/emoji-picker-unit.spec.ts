@@ -1,9 +1,15 @@
 import { test, expect } from "@playwright/test";
+import { readFileSync } from "node:fs";
 // The picker's pure parts run here in Node, like composer-tokens.spec.ts: the
 // repo has no JS unit runner. The vectors are the ones the server's
 // Canopy.Channels.Section tests use (test/canopy/channels/section_test.exs),
 // less invalid UTF-8, which a JS string can't hold.
-import { singleEmoji, filterCurated, CURATED } from "../../assets/js/sidebar/emoji_picker.js";
+import { singleEmoji, searchEmoji, CURATED } from "../../assets/js/sidebar/emoji_picker.js";
+import emojiData from "../../assets/js/sidebar/emoji_data.js";
+
+// Playwright loads the data module through CommonJS interop, which wraps its
+// default export once more than the picker's own import sees.
+const DATA = (emojiData as any).groups ? emojiData : (emojiData as any).default;
 
 const accept = [
   "🚀", "🦄", "\u2764\uFE0F", "\u2764",
@@ -35,19 +41,59 @@ test.describe("singleEmoji", () => {
   });
 });
 
-test.describe("filterCurated", () => {
-  test("has the brief's 32, each with keywords", () => {
+test.describe("the emoji set", () => {
+  const all = DATA.groups.flatMap((g: any) => g.emoji.map(([e]: string[]) => e));
+
+  test("is every group of the full set, each emoji once, each one the server's single emoji too", () => {
+    expect(DATA.groups.map((g: any) => g.name)).toEqual([
+      "Smileys & Emotion", "People & Body", "Animals & Nature", "Food & Drink", "Travel & Places",
+      "Activities", "Objects", "Symbols", "Flags",
+    ]);
+    expect(all.length).toBeGreaterThan(1900);
+    expect(new Set(all).size).toBe(all.length);
+    expect(all.filter((e: string) => singleEmoji(e) !== e)).toEqual([]);
+  });
+
+  test("the curated 32 lead as Suggested, each in the full set too, with keywords", () => {
     expect(CURATED).toHaveLength(32);
     for (const { e, k } of CURATED) {
-      expect(singleEmoji(e), e).toBe(e);
+      expect(all, e).toContain(e);
       expect(k.length, e).toBeGreaterThanOrEqual(3);
     }
   });
+});
 
-  test("matches a keyword prefix, any case; empty is everything", () => {
-    expect(filterCurated("bug").map(c => c.e)).toEqual(["🐛"]);
-    expect(filterCurated("Ship").map(c => c.e)).toEqual(["🚀", "🚢"]);
-    expect(filterCurated("  ")).toHaveLength(32);
-    expect(filterCurated("zzz")).toEqual([]);
+test.describe("searchEmoji", () => {
+  test("matches names and keywords across the whole set, each word a prefix, any case", () => {
+    expect(searchEmoji("taco")).toEqual(["🌮"]);
+    expect(searchEmoji("flag japan")).toContain("🇯🇵");
+    expect(searchEmoji("Flag JAP")).toContain("🇯🇵");
+    expect(searchEmoji("flag japan")).not.toContain("🇫🇷");
+    expect(searchEmoji("bug")).toContain("🐛");
+    expect(searchEmoji("mexican")).toContain("🌮"); // a CLDR keyword, not in the name
+  });
+
+  test("the curated keywords still find their emoji", () => {
+    expect(searchEmoji("release")).toEqual(expect.arrayContaining(["🚀", "🚢"]));
+    expect(searchEmoji("deploy")).toContain("🚢");
+  });
+
+  test("an empty query is everything (null); nonsense is nothing", () => {
+    expect(searchEmoji("")).toBeNull();
+    expect(searchEmoji("  ")).toBeNull();
+    expect(searchEmoji("zzzqx")).toEqual([]);
+  });
+
+  test("a query with no letters or digits is nothing, not everything", () => {
+    for (const q of ["!!", "🦄🦄", "🦄", " - "]) expect(searchEmoji(q), q).toEqual([]);
+  });
+});
+
+test.describe("the generated data", () => {
+  test("opens with the licence notice as a legal comment, which a minified bundle keeps", () => {
+    const src = readFileSync(new URL("../../assets/js/sidebar/emoji_data.js", import.meta.url), "utf8");
+    expect(src.startsWith("/*! emojibase-data ")).toBe(true);
+    expect(src).toContain("Copyright (c) 2017-2019 Miles Johnson | @license MIT");
+    expect(src).toContain("Unicode License v3");
   });
 });

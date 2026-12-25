@@ -2,7 +2,8 @@
 // its emoji picker (assets/js/sidebar/emoji_picker.js), Set icon… saving at
 // once, Remove icon, the keyboard, dismissal (Esc, a press on the slot, on
 // blank space), a patch while open, a rename made elsewhere meanwhile, and the
-// header's measurements. Section names are this spec's own, so it doesn't lean
+// header's measurements. Then the full set: a search across it, the group
+// tabs, arrows across groups; and the picker alone on a blank page. Section names are this spec's own, so it doesn't lean
 // on sidebar-sections.spec.ts's fresh-DB assumptions.
 import { readFileSync } from "node:fs";
 import { test, expect, Page } from "@playwright/test";
@@ -15,7 +16,10 @@ const headerIcon = (page: Page, name: string) => header(page, name).locator('[id
 const toggle = (page: Page, name: string) => header(page, name).locator("[data-section-handle]");
 const picker = (page: Page) => page.locator("#sidebar-emoji-picker");
 const search = (page: Page) => picker(page).getByLabel("Search emoji");
-const cell = (page: Page, emoji: string) => picker(page).locator(`[data-emoji="${emoji}"]`);
+// An emoji can be in Suggested and in its own group: the first one shown
+const cell = (page: Page, emoji: string) => picker(page).locator(`[data-emoji="${emoji}"]:visible`).first();
+const groupCells = (page: Page, key: string) => picker(page).locator(`section[data-group="${key}"] [data-emoji]`);
+const tab = (page: Page, name: string) => picker(page).getByRole("toolbar", { name: "Emoji groups" }).getByRole("button", { name, exact: true });
 const menu = (page: Page) => page.locator("#sidebar-menu");
 const renameEditor = (page: Page, name: string) => section(page, name).locator('[data-section-editor="rename"]');
 
@@ -123,7 +127,7 @@ test.describe("section icons", () => {
     await expect(picker(page)).toBeVisible();
     await expect(search(page)).toBeFocused();
     await search(page).fill("bug");
-    await expect(picker(page).locator("[data-emoji]:visible")).toHaveCount(1);
+    await expect(picker(page).locator("[data-emoji]:visible").first()).toHaveAttribute("data-emoji", "🐛");
     await search(page).press("ArrowDown");
     await expect(cell(page, "🐛")).toBeFocused();
     await page.keyboard.press("Enter");
@@ -229,7 +233,9 @@ test.describe("section icons", () => {
 
     await search(page).fill("🦄🦄");
     await expect(use).toBeHidden();
-    await search(page).fill("zzz");
+    await expect(picker(page)).toContainText("No match. Type or paste the emoji itself.");
+    await expect(picker(page).locator("[data-emoji]:visible")).toHaveCount(0);
+    await search(page).fill("zzzqx");
     await expect(picker(page)).toContainText("No match. Type or paste the emoji itself.");
     await expect(use).toBeHidden();
     await search(page).fill("🦄");
@@ -278,19 +284,21 @@ test.describe("section icons", () => {
     await page.keyboard.press("ArrowUp");
     await expect(search(page)).toBeFocused();
     await page.keyboard.press("ArrowDown");
-    await page.keyboard.press("End");
-    await expect(cell(page, "❤️")).toBeFocused();
+    await page.keyboard.press("End"); // the last flag
+    await expect(groupCells(page, "flags").last()).toBeFocused();
     await page.keyboard.press("Home");
     await page.keyboard.press("Enter");
     await expect(headerIcon(page, name)).toHaveText("🚀");
     await expect(toggle(page, name)).toBeFocused();
     await expect(toggle(page, name)).toHaveAccessibleName(name);
 
-    // Tab stays inside: search → grid → Remove → search
+    // Tab stays inside: search → tabs → grid → Remove → search
     await page.keyboard.press("Shift+F10");
     await menu(page).getByRole("menuitem", { name: "Change icon…" }).focus();
     await page.keyboard.press("Enter");
     await expect(search(page)).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(tab(page, "Suggested")).toBeFocused();
     await page.keyboard.press("Tab");
     await expect(picker(page).locator("[data-emoji]").first()).toBeFocused();
     await page.keyboard.press("Tab");
@@ -378,6 +386,100 @@ test.describe("section icons", () => {
     await expect(page.locator(`#sidebar-section-${id}`)).toHaveAttribute("data-section-name", renamed);
     await expect(page.locator(`#sidebar-section-icon-${id}`)).toHaveText("🎯");
   });
+
+  test("I12: the search covers the whole set: taco, flag japan; Suggested steps aside meanwhile", async ({ page }) => {
+    await createChannel(page, uniq("icons"));
+    const name = uniq("Lunch");
+    await newSection(page, name);
+    await sectionMenu(page, name, "Set icon…");
+    await expect(picker(page).locator("[data-emoji]")).not.toHaveCount(0);
+    expect(await picker(page).locator("[data-emoji]").count()).toBeGreaterThan(1800);
+
+    await search(page).fill("taco");
+    await expect(picker(page).locator("[data-emoji]:visible")).toHaveCount(1);
+    await expect(cell(page, "🌮")).toBeVisible();
+    await expect(picker(page).locator('section[data-group="suggested"]')).toBeHidden();
+    await expect(picker(page).getByRole("heading", { name: "Food & Drink" })).toBeVisible();
+    await expect(tab(page, "Smileys & Emotion")).toBeDisabled();
+
+    await search(page).fill("flag japan");
+    await expect(cell(page, "🇯🇵")).toBeVisible();
+    await expect(cell(page, "🇫🇷")).toHaveCount(0);
+    await search(page).fill("");
+    await expect(picker(page).locator('section[data-group="suggested"]')).toBeVisible();
+    await search(page).fill("flag japan");
+    await cell(page, "🇯🇵").click();
+    await expect(headerIcon(page, name)).toHaveText("🇯🇵");
+  });
+
+  test("I13: a group tab jumps there and the tabs follow the scroll; arrows cross from one group into the next", async ({ page }) => {
+    await createChannel(page, uniq("icons"));
+    const name = uniq("Tabs");
+    await newSection(page, name);
+    await sectionMenu(page, name, "Set icon…");
+    const scroller = picker(page).locator(".emoji-scroll");
+    await expect(tab(page, "Suggested")).toHaveAttribute("aria-current", "true");
+
+    await tab(page, "Food & Drink").click();
+    await expect(tab(page, "Food & Drink")).toHaveAttribute("aria-current", "true");
+    await expect(tab(page, "Suggested")).not.toHaveAttribute("aria-current", "true");
+    const food = picker(page).locator('section[data-group="food-drink"]');
+    const [top, at] = await Promise.all([scroller.evaluate((el) => el.scrollTop), food.evaluate((el) => (el as HTMLElement).offsetTop)]);
+    expect(Math.abs(top - at)).toBeLessThanOrEqual(1);
+    await expect(picker(page).getByRole("heading", { name: "Food & Drink" })).toBeInViewport();
+
+    // scrolling by hand moves the mark
+    await scroller.evaluate((el) => (el.scrollTop = 0));
+    await expect(tab(page, "Suggested")).toHaveAttribute("aria-current", "true");
+
+    // ←/→ along the tabs, Enter jumps, and Tab from there lands in that group
+    await tab(page, "Suggested").focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(tab(page, "Smileys & Emotion")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(tab(page, "Smileys & Emotion")).toHaveAttribute("aria-current", "true");
+    await page.keyboard.press("Tab");
+    await expect(groupCells(page, "smileys-emotion").first()).toBeFocused();
+
+    // the tabs' Tab stop is the current group's, not the last one roved to
+    await page.keyboard.press("Shift+Tab");
+    await expect(tab(page, "Smileys & Emotion")).toBeFocused();
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("ArrowRight");
+    await expect(tab(page, "Animals & Nature")).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(search(page)).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(tab(page, "Smileys & Emotion")).toBeFocused();
+
+    // ↓ on a tab goes into its group, at the first cell
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("ArrowRight");
+    await expect(tab(page, "Food & Drink")).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(groupCells(page, "food-drink").first()).toBeFocused();
+    await expect(tab(page, "Food & Drink")).toHaveAttribute("aria-current", "true");
+
+    // Suggested's 32 are four rows of 8: ↓ from its last row lands in the
+    // same column of Smileys' first row, ↑ goes back, → from its last cell too
+    await scroller.evaluate((el) => (el.scrollTop = 0));
+    const suggested = groupCells(page, "suggested");
+    await suggested.nth(26).focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(groupCells(page, "smileys-emotion").nth(2)).toBeFocused();
+    await page.keyboard.press("ArrowUp");
+    await expect(suggested.nth(26)).toBeFocused();
+    await suggested.last().focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(groupCells(page, "smileys-emotion").first()).toBeFocused();
+    await page.keyboard.press("ArrowLeft");
+    await expect(suggested.last()).toBeFocused();
+    // and from Smileys' first row ↑ goes to Suggested's last row, same column
+    await groupCells(page, "smileys-emotion").nth(5).focus();
+    await page.keyboard.press("ArrowUp");
+    await expect(suggested.nth(29)).toBeFocused();
+  });
 });
 
 test.describe("section icons on a touch screen", () => {
@@ -409,11 +511,13 @@ test.describe("section icons on a touch screen", () => {
 // so neither comes up in the app.
 test.describe("the emoji picker on its own", () => {
   const source = readFileSync(new URL("../../assets/js/sidebar/emoji_picker.js", import.meta.url), "utf8")
+    .replace(/^import DATA from .*$/m, `const DATA = ${readFileSync(new URL("../../assets/js/sidebar/emoji_data.js", import.meta.url), "utf8").split("export default ")[1]}`)
     .replace(/^export default class/m, "class")
     .replace(/^export /gm, "");
 
   async function mount(page: Page) {
-    await page.setContent(`<button id="anchor">Icon</button><div id="picker" popover="auto"></div>`);
+    // no app CSS here: the panel's fixed height keeps 1,900 cells inside the viewport
+    await page.setContent(`<style>.emoji-scroll{height:16rem;overflow-y:auto}</style><button id="anchor">Icon</button><div id="picker" popover="auto"></div>`);
     await page.addScriptTag({
       content: `${source}
         window.picks = [];
@@ -430,7 +534,7 @@ test.describe("the emoji picker on its own", () => {
 
   test("I10: a refused save keeps the picker open, with the error said and the search focused", async ({ page }) => {
     await mount(page);
-    await p(page).locator('[data-emoji="🐛"]').click();
+    await p(page).locator('[data-emoji="🐛"]').first().click();
     await expect(p(page)).toHaveAttribute("aria-busy", "true");
     await page.evaluate(() => (window as any).replies[0]({ ok: false, error: "Icon must be a single emoji" }));
     await expect(p(page)).not.toHaveAttribute("aria-busy");
@@ -439,7 +543,7 @@ test.describe("the emoji picker on its own", () => {
     await expect(p(page).getByLabel("Search emoji")).toBeFocused();
 
     // and it takes the next pick: this one saves and closes it
-    await p(page).locator('[data-emoji="🚀"]').click();
+    await p(page).locator('[data-emoji="🚀"]').first().click();
     await page.evaluate(() => (window as any).replies[1]({ ok: true }));
     await expect(p(page)).toBeHidden();
     expect(await page.evaluate(() => (window as any).picks)).toEqual(["🐛", "🚀"]);
@@ -447,12 +551,12 @@ test.describe("the emoji picker on its own", () => {
 
   test("I11: reopened while a save is in flight, it takes a pick at once; the late reply doesn't close it", async ({ page }) => {
     await mount(page);
-    await p(page).locator('[data-emoji="🐛"]').click();
+    await p(page).locator('[data-emoji="🐛"]').first().click();
     await page.evaluate(() => (window as any).picker.hide());
     await expect(p(page)).toBeHidden();
     await page.evaluate(() => (window as any).openPicker());
     await expect(p(page)).not.toHaveAttribute("aria-busy");
-    await p(page).locator('[data-emoji="🚀"]').click();
+    await p(page).locator('[data-emoji="🚀"]').first().click();
     expect(await page.evaluate(() => (window as any).picks)).toEqual(["🐛", "🚀"]);
     await page.evaluate(() => (window as any).replies[0]({ ok: true }));
     await expect(p(page)).toBeVisible();
