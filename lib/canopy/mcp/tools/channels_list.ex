@@ -56,7 +56,7 @@ defmodule Canopy.MCP.Tools.ChannelsList do
 
     section =
       case channel.section do
-        %Section{name: name} -> ", section #{name}"
+        %Section{} = section -> ", section #{section_name(section)}"
         _ -> ""
       end
 
@@ -78,7 +78,7 @@ defmodule Canopy.MCP.Tools.ChannelsList do
         names =
           case Sections.list(repository.id) do
             [] -> "none yet"
-            sections -> Enum.map_join(sections, ", ", & &1.name)
+            sections -> Enum.map_join(sections, ", ", &section_name/1)
           end
 
         "Sections in #{repository.name}: #{names}"
@@ -86,4 +86,9 @@ defmodule Canopy.MCP.Tools.ChannelsList do
 
     if lines == [], do: [], else: ["" | lines]
   end
+
+  # The icon goes after the name, so agents copy the bare name into `section:`
+  # (a "🚀 Releases" there would make a second section).
+  defp section_name(%Section{icon: nil, name: name}), do: name
+  defp section_name(%Section{icon: icon, name: name}), do: "#{name} (icon #{icon})"
 end

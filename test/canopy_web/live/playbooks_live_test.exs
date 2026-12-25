@@ -1295,7 +1295,7 @@ defmodule CanopyWeb.PlaybooksLiveTest do
     test "lists the repository's sections and picks the playbook's section:", %{conn: conn} do
       ctx = Fixtures.scenario()
       {:ok, _} = Sections.create(ctx.repository.id, "Payments")
-      {:ok, _} = Sections.create(ctx.repository.id, "Releases")
+      {:ok, _} = Sections.create(ctx.repository.id, "Releases", "🚀")
 
       playbook =
         playbook_fixture("ship", [{"build", "Build", "coordinator"}], "section: releases\n")
@@ -1305,7 +1305,7 @@ defmodule CanopyWeb.PlaybooksLiveTest do
 
       assert has_element?(view, "#start-section option[value='']", "No section")
       assert has_element?(view, "#start-section option[value='Payments']")
-      assert has_element?(view, "#start-section option[selected][value='Releases']")
+      assert has_element?(view, "#start-section option[selected][value='Releases']", "🚀 Releases")
       assert has_element?(view, "#start-section option[value=' new']", "New section…")
       refute has_element?(view, "#start-section-new")
       assert has_element?(view, "#start-consequence", "in Releases.")

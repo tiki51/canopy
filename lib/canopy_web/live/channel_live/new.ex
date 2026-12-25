@@ -272,9 +272,12 @@ defmodule CanopyWeb.ChannelLive.New do
       else: Map.put(params, "section", "")
   end
 
-  defp section_names(repositories, repository_id) do
+  defp section_names(repositories, repository_id),
+    do: Enum.map(sections(repositories, repository_id), & &1.name)
+
+  defp sections(repositories, repository_id) do
     case Enum.find(repositories, &(&1.id == repository_id)) do
-      %{sections: sections} when is_list(sections) -> Enum.map(sections, & &1.name)
+      %{sections: sections} when is_list(sections) -> sections
       _ -> []
     end
   end
@@ -346,7 +349,7 @@ defmodule CanopyWeb.ChannelLive.New do
 
   defp section_options(repositories, repository_id) do
     [{"No section", ""}] ++
-      Enum.map(section_names(repositories, repository_id), &{&1, &1}) ++
+      Enum.map(sections(repositories, repository_id), &{SectionPicker.label(&1), &1.name}) ++
       [{"New section…", @new_section}]
   end
 

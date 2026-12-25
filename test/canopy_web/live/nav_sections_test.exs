@@ -83,6 +83,100 @@ defmodule CanopyWeb.NavSectionsTest do
     assert html =~ "That section no longer exists."
   end
 
+  describe "section icons" do
+    test "create_section takes an icon; without one the section has none",
+         %{conn: conn} = ctx do
+      {:ok, view, _} = page(conn)
+
+      hook(view, "create_section", %{
+        "repository_id" => ctx.repository.id,
+        "name" => "Releases",
+        "icon" => "🚀"
+      })
+
+      assert_reply(view, %{ok: true, id: id})
+      assert Sections.get(id).icon == "🚀"
+
+      hook(view, "create_section", %{"repository_id" => ctx.repository.id, "name" => "Bugs"})
+      assert_reply(view, %{ok: true, id: bugs})
+      assert Sections.get(bugs).icon == nil
+    end
+
+    test "rename_section sets, keeps (no \"icon\") and clears (\"\") the icon",
+         %{conn: conn} = ctx do
+      {:ok, section} = Sections.create(ctx.repository.id, "Ops")
+      {:ok, view, _} = page(conn)
+
+      hook(view, "rename_section", %{"id" => section.id, "name" => "Ops", "icon" => "🛠️"})
+      assert_reply(view, %{ok: true})
+      assert Sections.get(section.id).icon == "🛠️"
+
+      hook(view, "rename_section", %{"id" => section.id, "name" => "Infra"})
+      assert_reply(view, %{ok: true})
+      assert %{name: "Infra", icon: "🛠️"} = Sections.get(section.id)
+
+      hook(view, "rename_section", %{"id" => section.id, "name" => "Infra", "icon" => ""})
+      assert_reply(view, %{ok: true})
+      assert Sections.get(section.id).icon == nil
+    end
+
+    # The picker's push: a name the sidebar shows out of date can't undo a
+    # rename made elsewhere meanwhile.
+    test "an icon-only rename_section keeps the section's current name",
+         %{conn: conn} = ctx do
+      {:ok, section} = Sections.create(ctx.repository.id, "Ops")
+      {:ok, view, _} = page(conn)
+      {:ok, _} = Sections.rename(section, "Infra")
+
+      hook(view, "rename_section", %{"id" => section.id, "icon" => "🚀"})
+      assert_reply(view, %{ok: true})
+      assert %{name: "Infra", icon: "🚀"} = Sections.get(section.id)
+
+      hook(view, "rename_section", %{"id" => section.id, "icon" => ""})
+      assert_reply(view, %{ok: true})
+      assert %{name: "Infra", icon: nil} = Sections.get(section.id)
+    end
+
+    test "a refused icon replies inline with field \"icon\"; a bad name wins",
+         %{conn: conn} = ctx do
+      {:ok, section} = Sections.create(ctx.repository.id, "Ops", "🚀")
+      {:ok, _} = Sections.create(ctx.repository.id, "Taken")
+      {:ok, view, _} = page(conn)
+
+      html = render_hook(view, "rename_section", %{"id" => section.id, "icon" => "ab"})
+
+      assert_reply(view, %{ok: false, error: "Icon must be a single emoji", field: "icon"})
+      refute html =~ "Icon must be a single emoji"
+      assert %{name: "Ops", icon: "🚀"} = Sections.get(section.id)
+
+      hook(view, "rename_section", %{"id" => section.id, "name" => " ", "icon" => "ab"})
+      assert_reply(view, %{ok: false, error: "Name" <> _, field: "name"})
+
+      hook(view, "create_section", %{
+        "repository_id" => ctx.repository.id,
+        "name" => "Docs",
+        "icon" => "🚀🚀"
+      })
+
+      assert_reply(view, %{ok: false, error: "Icon must be a single emoji", field: "icon"})
+
+      assert ctx.repository.id |> Sections.list() |> Enum.map(& &1.name) |> Enum.sort() == [
+               "Ops",
+               "Taken"
+             ]
+    end
+
+    test "a non-string icon is refused, not a crash", %{conn: conn} = ctx do
+      {:ok, section} = Sections.create(ctx.repository.id, "Ops")
+      {:ok, view, _} = page(conn)
+
+      hook(view, "rename_section", %{"id" => section.id, "icon" => %{"a" => 1}})
+      assert_reply(view, %{ok: false, field: "icon"})
+      assert Sections.get(section.id).icon == nil
+      assert render(view) =~ "Ops"
+    end
+  end
+
   test "move_channel files a channel and takes it back with nil or \"\"", %{conn: conn} = ctx do
     {:ok, section} = Sections.create(ctx.repository.id, "S")
     {:ok, view, _} = page(conn)

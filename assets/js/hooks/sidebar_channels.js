@@ -8,6 +8,10 @@
 //     editor under the project row, *Rename section* the one in its header.
 //     Enter saves, Esc or leaving the field cancels; a refused name stays
 //     open with the reason under it
+//   * a section's icon: the editor's slot (and *Set icon…*) opens the emoji
+//     picker (../sidebar/emoji_picker.js). On an existing section a pick or
+//     Remove saves at once (`rename_section` with the icon alone); on a new
+//     one it fills the slot, sent with the name
 //   * dragging rows onto sections and sections into order (../sidebar/drag.js)
 //
 // Every change is a Nav event (CanopyWeb.Nav) with a reply; the server's
@@ -18,6 +22,7 @@ import copyText from "../copy_text"
 import Menu from "../sidebar/menu"
 import SidebarDrag from "../sidebar/drag"
 import {markKeyboardArchive} from "../sidebar/archive_origin"
+import EmojiPicker from "../sidebar/emoji_picker"
 
 const ROW = "li[data-channel-id]"
 const SECTION = "ul[data-section-id]"
@@ -37,9 +42,14 @@ const SidebarChannels = {
         if (target.getAttribute("aria-expanded") !== "true") target.setAttribute("aria-expanded", "true")
       }
     })
+    this.picker = new EmojiPicker(document.getElementById("sidebar-emoji-picker"), {
+      onPick: icon => this.pickIcon(icon),
+      onDismiss: reason => this.pickerDismissed(reason),
+    })
     this.fine = window.matchMedia("(pointer: fine)")
     this.editing = null
     this.handlers = {
+      pointerdown: e => this.pointerDown(e),
       click: e => this.click(e),
       contextmenu: e => this.contextMenu(e),
       keydown: e => this.key(e),
@@ -57,6 +67,7 @@ const SidebarChannels = {
     this.expanded.disconnect()
     clearTimeout(this.copyTimer)
     this.menu.destroy()
+    this.picker.destroy()
     this.drag.destroy()
   },
 
@@ -65,6 +76,11 @@ const SidebarChannels = {
   // -- Opening menus ---------------------------------------------------------
 
   click(e) {
+    const slot = e.target.closest("[data-icon-slot]")
+    if (slot) {
+      this.slotClick(slot)
+      return
+    }
     const add = e.target.closest("[data-new-section]")
     if (add) {
       this.openEditor(this.createEditor(add.dataset.newSection), "", add)
@@ -127,9 +143,9 @@ const SidebarChannels = {
     const current = row.dataset.sectionId || ""
     const project = row.closest("[data-repo-id]")
     const link = this.rowLink(id)
-    const sections = [...project.querySelectorAll(SECTION)].map(s => ({id: s.dataset.sectionId, name: s.dataset.sectionName}))
+    const sections = [...project.querySelectorAll(SECTION)].map(s => ({id: s.dataset.sectionId, label: sectionLabel(s)}))
     const move = [
-      ...sections.map(s => ({label: s.name, checked: s.id === current, run: () => this.moveChannel(row, s.id)})),
+      ...sections.map(s => ({label: s.label, checked: s.id === current, run: () => this.moveChannel(row, s.id)})),
       ...(sections.length ? [{separator: true}] : []),
       {
         label: "New section…",
@@ -173,11 +189,17 @@ const SidebarChannels = {
     const at = all.indexOf(section)
     const toggle = this.sectionToggle(id)
     const move = index => this.pushEvent("move_section", {id, index}, () => this.focusSection(id))
+    const editor = () => document.getElementById(`sidebar-rename-section-${id}`)
+    const name = section.dataset.sectionName
     return {
-      label: `Section ${section.dataset.sectionName}`,
+      label: `Section ${name}`,
       back: toggle,
       items: [
-        {label: "Rename section", run: () => this.openEditor(document.getElementById(`sidebar-rename-section-${id}`), section.dataset.sectionName, toggle)},
+        {label: "Rename section", run: () => this.openEditor(editor(), name, toggle)},
+        {
+          label: section.dataset.sectionIcon ? "Change icon…" : "Set icon…",
+          run: () => this.openEditor(editor(), name, toggle, {picker: true, fromSetIcon: true}),
+        },
         {label: "Move up", disabled: at <= 0, run: () => move(at - 1)},
         {label: "Move down", disabled: at === all.length - 1, run: () => move(at + 1)},
         {separator: true},
@@ -226,30 +248,53 @@ const SidebarChannels = {
     if (this.editing) this.closeEditor(false)
     const input = wrapper.querySelector("input")
     const error = wrapper.querySelector('[role="alert"]')
+    const slot = wrapper.querySelector("[data-icon-slot]")
+    const section = wrapper.dataset.sectionEditor === "rename" ? wrapper.closest(SECTION) : null
     // not js().show/hide: those test visibility now and act a frame later,
     // so a hide and a show in one frame (+ twice) cancel out. Class ops
     // queue in order, and the last one wins.
     this.js().removeClass(wrapper, "hidden")
     input.value = value
     error.textContent = ""
-    this.editing = {wrapper, input, error, returnTo, busy: false, ...extra}
-    requestAnimationFrame(() => { input.focus(); input.select() })
+    const editing = {
+      wrapper, input, error, slot, returnTo,
+      busy: false,
+      icon: (section && section.dataset.sectionIcon) || "",
+      original: value,
+      slotDownWhileOpen: false,
+      ...extra,
+    }
+    this.editing = editing
+    this.paintSlot(editing)
+    requestAnimationFrame(() => {
+      if (this.editing !== editing) return
+      input.focus()
+      input.select()
+      if (extra.picker) this.openPicker(editing)
+    })
   },
 
   closeEditor(focusBack) {
     const editing = this.editing
     if (!editing) return
     this.editing = null
+    this.picker.hide("self")
     this.js().addClass(editing.wrapper, "hidden")
     editing.input.value = ""
     editing.error.textContent = ""
+    editing.icon = ""
+    this.paintSlot(editing)
     if (focusBack && editing.returnTo && editing.returnTo.isConnected) editing.returnTo.focus()
   },
 
+  // Focus going into the picker isn't leaving: the picker's own close
+  // decides then (pickerDismissed).
   focusOut(e) {
     const editing = this.editing
     if (!editing || editing.busy || !editing.wrapper.contains(e.target)) return
-    if (e.relatedTarget && editing.wrapper.contains(e.relatedTarget)) return
+    const to = e.relatedTarget
+    if (to && (editing.wrapper.contains(to) || this.picker.contains(to))) return
+    if (this.picker.isOpen()) return
     this.closeEditor(false)
   },
 
@@ -262,16 +307,19 @@ const SidebarChannels = {
     const name = editing.input.value.trim()
     if (name === "") { this.closeEditor(true); return }
 
+    // a rename never sends the icon: picks on a section are saved already
     const create = wrapper.dataset.sectionEditor === "create"
     const [event, params] = create
-      ? ["create_section", {repository_id: wrapper.dataset.repoId, name}]
+      ? ["create_section", {repository_id: wrapper.dataset.repoId, name, ...(editing.icon ? {icon: editing.icon} : {})}]
       : ["rename_section", {id: wrapper.dataset.sectionId, name}]
     editing.busy = true
     this.pushEvent(event, params, reply => {
       editing.busy = false
       if (!reply || !reply.ok) {
+        if (this.editing !== editing) return
         editing.error.textContent = (reply && reply.error) || "That name could not be saved."
-        editing.input.focus()
+        if (reply && reply.field === "icon") editing.slot.focus()
+        else editing.input.focus()
         return
       }
       const id = create ? reply.id : wrapper.dataset.sectionId
@@ -282,6 +330,112 @@ const SidebarChannels = {
       } else {
         this.focusSection(id)
       }
+    })
+  },
+
+  // -- The icon slot and the picker -------------------------------------------
+
+  paintSlot({slot, icon}) {
+    if (!slot) return
+    slot.querySelector("[data-icon-glyph]").textContent = icon
+    slot.querySelector("[data-icon-glyph]").classList.toggle("hidden", !icon)
+    slot.querySelector("[data-icon-empty]").classList.toggle("hidden", !!icon)
+    slot.toggleAttribute("data-filled", !!icon)
+    slot.setAttribute("aria-label", icon ? `Section icon: ${icon}, change` : "Add section icon")
+  },
+
+  openPicker(editing) {
+    if (this.editing !== editing || !editing.slot) return
+    this.picker.open({anchor: editing.slot, current: editing.icon})
+  },
+
+  // Pressing the slot while the picker is open light-dismisses it before the
+  // click lands; that click must not open it again.
+  pointerDown(e) {
+    const editing = this.editing
+    if (editing && editing.slot && editing.slot.contains(e.target)) {
+      editing.slotDownWhileOpen = this.picker.isOpen()
+    }
+  },
+
+  slotClick(slot) {
+    const editing = this.editing
+    if (!editing || editing.slot !== slot) return
+    const wasOpen = editing.slotDownWhileOpen
+    editing.slotDownWhileOpen = false
+    if (this.picker.isOpen()) {
+      // the browser kept it open (the slot is its `source`): a toggle
+      slot.focus()
+      this.picker.hide("slot")
+      return
+    }
+    if (!wasOpen) this.openPicker(editing)
+  },
+
+  // Esc keeps the editor. A press elsewhere keeps it only when it landed in
+  // the editor (Safari doesn't focus a pressed button, hence lastDown), once
+  // that press has moved focus.
+  pickerDismissed(reason) {
+    const editing = this.editing
+    if (!editing) return
+    if (reason === "esc") { editing.input.focus(); return }
+    requestAnimationFrame(() => {
+      if (this.editing !== editing) return
+      if (editing.wrapper.contains(document.activeElement)) return
+      if (editing.wrapper.contains(this.picker.lastDown)) { editing.input.focus(); return }
+      this.closeEditor(false)
+    })
+  },
+
+  // A new section: the slot only. An existing one: saved now, with the icon
+  // alone (Nav keeps the name it has), so a half-typed name is neither sent
+  // nor lost. Focus moves before the picker closes, so its own focus
+  // restore stays out of the way.
+  pickIcon(icon) {
+    const editing = this.editing
+    if (!editing) return Promise.resolve({ok: true})
+    if (editing.wrapper.dataset.sectionEditor === "create") {
+      editing.icon = icon
+      this.paintSlot(editing)
+      editing.input.focus()
+      return Promise.resolve({ok: true})
+    }
+    // `busy` stays the name's: Enter still saves it while an icon save is in
+    // flight, and the picker's own busy flag holds back a second pick.
+    const id = editing.wrapper.dataset.sectionId
+    return new Promise(resolve => {
+      this.pushEvent("rename_section", {id, icon}, reply => {
+        // the editor may have closed, or the picker been dismissed, meanwhile
+        const live = this.editing === editing
+        const shown = live && this.picker.isOpen()
+        if (!reply || !reply.ok) {
+          const error = (reply && reply.error) || "That icon could not be saved."
+          if (live && !shown) editing.error.textContent = error
+          resolve({ok: false, error})
+          return
+        }
+        if (live) {
+          editing.icon = icon
+          this.paintSlot(editing)
+        }
+        if (shown) {
+          if (editing.fromSetIcon && editing.input.value === editing.original) {
+            this.sectionToggle(id)?.focus()
+            this.closeEditor(false)
+            this.flashSection(id)
+          } else {
+            editing.input.focus()
+          }
+        }
+        resolve({ok: true})
+      })
+    })
+  },
+
+  flashSection(id) {
+    requestAnimationFrame(() => {
+      const header = document.querySelector(`#sidebar-section-${id} > [data-section-header]`)
+      if (header) this.js().transition(header, "section-flash", {time: 1200})
     })
   },
 
@@ -315,6 +469,12 @@ const SidebarChannels = {
   focusSection(id) {
     requestAnimationFrame(() => { this.sectionToggle(id)?.focus() })
   },
+}
+
+// A section as the menus name it: its icon, then its name.
+function sectionLabel(section) {
+  const {sectionIcon: icon, sectionName: name} = section.dataset
+  return icon ? `${icon} ${name}` : name
 }
 
 export default SidebarChannels

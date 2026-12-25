@@ -405,6 +405,20 @@ defmodule CanopyWeb.ChannelNewLiveTest do
       refute has_element?(view, "#{select} option[selected][value='Payments']")
     end
 
+    test "an icon leads the option's text; the value stays the name", ctx do
+      {:ok, releases} = Sections.create(ctx.repository.id, "Releases", "🚀")
+      {:ok, _} = Sections.create(ctx.repository.id, "Plain")
+      {:ok, view, _html} = live(ctx.conn, ~p"/channels/new?repository_id=#{ctx.repository.id}")
+
+      select = "#channel-form select[name='channel[section]']"
+      assert has_element?(view, "#{select} option[value='Releases']", "🚀 Releases")
+      assert has_element?(view, "#{select} option[value='Plain']", "Plain")
+      refute has_element?(view, "#{select} option[value='🚀 Releases']")
+
+      create(view, ctx, %{section: "Releases"})
+      assert Channels.get_by_name(ctx.repository.id, "release-1-9").section_id == releases.id
+    end
+
     test "files the new channel in a picked section", ctx do
       {:ok, payments} = Sections.create(ctx.repository.id, "Payments")
       {:ok, view, _html} = live(ctx.conn, ~p"/channels/new")

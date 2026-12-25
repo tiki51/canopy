@@ -10,9 +10,13 @@ defmodule Canopy.Channels.Sections do
   serialise. Every write broadcasts `{:channels, :changed}`, apart from
   `find_or_create/2`, whose callers broadcast.
 
-  Agents reach this module only through a channel's creation (`section:` on
-  `Canopy.Channels.create/1`, `find_or_create/2`): they never rename, move,
-  collapse or delete a section, nor move a channel.
+  Agents reach this module through a channel's creation (`section:` on
+  `Canopy.Channels.create/1`, `find_or_create/2`), and the personal assistant
+  through its section and channel-move tools (`Canopy.Assistant.Actions`).
+
+  A section may carry an icon, one emoji shown before its name
+  (`Canopy.Channels.Section.emoji?/1`). Only `create/3` and `rename/3` set
+  it; `find_or_create/2` makes sections without one.
   """
 
   import Ecto.Query, warn: false
@@ -65,7 +69,7 @@ defmodule Canopy.Channels.Sections do
         |> Section.name_changeset(%{name: name})
         |> case do
           %{valid?: true} -> :ok
-          changeset -> {:error, name_error(changeset)}
+          changeset -> {:error, field_error(changeset, :name)}
         end
     end
   end
@@ -75,12 +79,12 @@ defmodule Canopy.Channels.Sections do
 
   @doc """
   The sidebar's "New section": inserted first (position 0), the others shift
-  down one.
+  down one. `icon` is an optional emoji; nil or blank means none.
   """
-  def create(repository_id, name) do
+  def create(repository_id, name, icon \\ nil) do
     changeset =
       %Section{}
-      |> Section.changeset(%{repository_id: repository_id, name: name})
+      |> Section.changeset(%{repository_id: repository_id, name: name, icon: icon})
       |> check_repository()
 
     if changeset.valid? do
@@ -130,9 +134,15 @@ defmodule Canopy.Channels.Sections do
     end
   end
 
-  def rename(%Section{} = section, name) do
+  @doc """
+  Renames a section and, unless `icon` is `:keep`, sets its icon: nil or
+  blank removes it.
+  """
+  def rename(%Section{} = section, name, icon \\ :keep) do
+    attrs = if icon == :keep, do: %{name: name}, else: %{name: name, icon: icon}
+
     section
-    |> Section.name_changeset(%{name: name})
+    |> Section.rename_changeset(attrs)
     |> Repo.update()
     |> notify()
   end
@@ -246,22 +256,27 @@ defmodule Canopy.Channels.Sections do
     }
   end
 
-  @doc "The first error on a section changeset's name, as a sentence: \"Name is already a section in this project\"."
+  @doc """
+  A section changeset's first error as a sentence, the name's before the
+  icon's: "Name is already a section in this project", "Icon must be a single
+  emoji".
+  """
   def error_message(%Ecto.Changeset{} = changeset) do
-    case name_error(changeset) do
-      nil -> "That section couldn't be saved."
-      message -> "Name " <> message
+    cond do
+      message = field_error(changeset, :name) -> "Name " <> message
+      message = field_error(changeset, :icon) -> "Icon " <> message
+      true -> "That section couldn't be saved."
     end
   end
 
-  defp name_error(changeset) do
+  defp field_error(changeset, field) do
     changeset
     |> Ecto.Changeset.traverse_errors(fn {msg, opts} ->
       Regex.replace(~r"%{(\w+)}", msg, fn _, key ->
         opts |> Keyword.get(String.to_existing_atom(key), key) |> to_string()
       end)
     end)
-    |> Map.get(:name, [])
+    |> Map.get(field, [])
     |> List.first()
   end
 

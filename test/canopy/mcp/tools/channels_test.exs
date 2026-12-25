@@ -41,6 +41,18 @@ defmodule Canopy.MCP.Tools.ChannelsTest do
       assert text =~ "task open — #{ctx.task.title}, section Releases"
       assert text =~ "Sections in #{ctx.repository.name}: Bugs, Releases"
     end
+
+    test "puts a section's icon after its name, so agents copy the bare name", ctx do
+      alias Canopy.Channels.Sections
+      {:ok, releases} = Sections.create(ctx.repository.id, "Releases", "🚀")
+      {:ok, _} = Sections.create(ctx.repository.id, "Bugs")
+      {:ok, _} = Sections.move_channel(ctx.channel, releases)
+
+      assert {:ok, text} = call(ChannelsList, %{}, ctx)
+      assert text =~ "task open — #{ctx.task.title}, section Releases (icon 🚀)"
+      assert text =~ "Sections in #{ctx.repository.name}: Bugs, Releases (icon 🚀)"
+      refute text =~ "🚀 Releases"
+    end
   end
 
   describe "channel_get" do
