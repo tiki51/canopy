@@ -3,19 +3,25 @@
 // anchored under the editor's icon slot. Top layer, so the scrolling sidebar
 // can't clip it, and it may be wider than the sidebar.
 //
-// A search field (focused on open), a grid of curated emoji that the search
-// filters by keyword, and "Use this emoji" when the field holds exactly one
-// emoji typed, pasted or from the OS picker. Remove icon clears it.
+// A search field (focused on open), a row of group tabs, and a scrolling
+// panel: the curated "Suggested" emoji, then every standard emoji by Unicode
+// group (emoji_data.js, vendored). The search matches names and keywords
+// across the whole set; "Use this emoji" appears when the field holds exactly
+// one emoji typed, pasted or from the OS picker. Remove icon clears it. The
+// cells are built once, on first open; a search only hides and shows them.
 //
-// Keys: ↓ from the search into the grid, arrows through it (↑ from the first
-// row back to the search), Home/End, Enter or Space to pick, Enter in the
-// search picks "Use this emoji" or the first match, Tab cycles inside, Esc
-// closes.
+// Keys: ↓ from the search into the grid, arrows through it and across its
+// groups (↑ from the first row back to the search), Home/End, Enter or Space
+// to pick, Enter in the search picks "Use this emoji" or the first match,
+// ←/→ along the tabs and ↓ into a tab's group, Tab cycles inside (search, the
+// current group's tab, grid, Remove), Esc closes.
 //
 // The popover's `toggle` event is the only close signal: a light dismiss onto
 // a spot that can't take focus fires no focusout. Closes the picker makes
 // itself (`hide(reason)`) stay quiet; the user's (Esc, a press outside) go to
 // `onDismiss("esc" | "light")`, with `lastDown` the pressed element.
+import DATA from "./emoji_data.js"
+
 export const CURATED = [
   {e: "🚀", k: ["rocket", "launch", "release", "ship"]},
   {e: "🐛", k: ["bug", "defect", "issue"]},
@@ -69,12 +75,59 @@ export function singleEmoji(s) {
   return pictographic || keycap ? s : null
 }
 
-// The curated emoji whose keyword starts with `query` (any case); all of them
-// for an empty one.
-export function filterCurated(query) {
-  const q = (query || "").trim().toLowerCase()
-  if (q === "") return CURATED
-  return CURATED.filter(({k}) => k.some(word => word.startsWith(q)))
+// What a search reads: an entry's name and keywords as words, with the
+// curated set's own keywords ("release" for 🚀) folded in.
+const words = s => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean)
+let index = null
+function searchIndex() {
+  if (index) return index
+  const extra = new Map(CURATED.map(({e, k}) => [e, k.join(" ")]))
+  index = []
+  for (const group of DATA.groups) {
+    for (const [e, name, keywords] of group.emoji) {
+      index.push({e, hay: ` ${words(`${name} ${keywords} ${extra.get(e) || ""}`).join(" ")} `})
+    }
+  }
+  return index
+}
+
+// The emoji, in Unicode order, that have a word starting with each of the
+// query's words (any case): "flag jap" is 🇯🇵. Null for an empty query, which
+// shows everything; none for one with no words ("!!", "🦄🦄").
+export function searchEmoji(query) {
+  if (!query || !query.trim()) return null
+  const terms = words(query)
+  if (terms.length === 0) return []
+  return searchIndex().filter(({hay}) => terms.every(t => hay.includes(` ${t}`))).map(({e}) => e)
+}
+
+// The newest emoji may be missing from the system font, and would show as
+// boxes or as their parts side by side, so each emoji version from 13.0 on is
+// tried once, with its first emoji, on a canvas: drawn in colour, one emoji
+// wide. A platform whose font draws none in colour shows them all.
+function drawableVersions() {
+  const versions = new Map()
+  for (const group of DATA.groups) {
+    for (const [e, , , version] of group.emoji) if (version && !versions.has(version)) versions.set(version, e)
+  }
+  const ctx = document.createElement("canvas").getContext("2d", {willReadFrequently: true})
+  if (!ctx) return () => true
+  ctx.canvas.width = ctx.canvas.height = 40
+  // .font-emoji's stack (app.css)
+  ctx.font = `20px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif`
+  ctx.textBaseline = "top"
+  ctx.fillStyle = "#000"
+  const base = ctx.measureText("😀").width
+  const colour = e => {
+    ctx.clearRect(0, 0, 40, 40)
+    ctx.fillText(e, 0, 0)
+    const px = ctx.getImageData(0, 0, 40, 40).data
+    for (let i = 0; i < px.length; i += 4) if (px[i + 3] && (px[i] !== px[i + 1] || px[i + 1] !== px[i + 2])) return true
+    return false
+  }
+  if (!colour("😀")) return () => true
+  const ok = new Map([...versions].map(([v, e]) => [v, colour(e) && ctx.measureText(e).width < base * 1.5]))
+  return version => !version || ok.get(version) !== false
 }
 
 export default class EmojiPicker {
@@ -101,9 +154,15 @@ export default class EmojiPicker {
     }
     for (const [type, fn] of Object.entries(this.handlers)) root.addEventListener(type, fn)
     this.onDown = e => { this.lastDown = e.target }
-    this.onMove = () => {
+    this.onMove = e => {
+      // the panel's own scrolling doesn't move the picker
+      if (e && e.target instanceof Node && this.root.contains(e.target)) return
       cancelAnimationFrame(this.frame)
       this.frame = requestAnimationFrame(() => this.place())
+    }
+    this.onScroll = () => {
+      cancelAnimationFrame(this.scrollFrame)
+      this.scrollFrame = requestAnimationFrame(() => this.markTab())
     }
   }
 
@@ -129,17 +188,20 @@ export default class EmojiPicker {
     this.escaped = false
     this.lastDown = null
     this.anchor = anchor
+    for (const cell of this.pressed || []) cell.setAttribute("aria-pressed", "false")
     this.current = current || ""
+    this.pressed = this.cells.filter(cell => cell.dataset.emoji === this.current)
+    for (const cell of this.pressed) cell.setAttribute("aria-pressed", "true")
     this.search.value = ""
     this.error.textContent = ""
     this.remove.hidden = !this.current
-    for (const cell of this.cells) cell.setAttribute("aria-pressed", String(cell.dataset.emoji === this.current))
-    this.filter()
     try {
       this.root.showPopover({source: anchor})
     } catch {
       this.root.showPopover()
     }
+    // shown first: the current tab is read from the laid-out groups
+    this.filter()
     anchor.setAttribute("aria-expanded", "true")
     document.addEventListener("pointerdown", this.onDown, true)
     document.addEventListener("scroll", this.onMove, true)
@@ -205,19 +267,53 @@ export default class EmojiPicker {
       class: "emoji-search input input-sm w-full",
     })
     this.error = el("p", {role: "alert", class: "px-1 pt-1 text-[11px] text-error empty:hidden"})
-    this.grid = el("div", {role: "group", "aria-label": "Suggested emoji", class: "emoji-grid mt-2 grid grid-cols-8 gap-0.5"})
-    this.cells = CURATED.map(({e, k}) => {
-      const cell = el("button", {
+
+    const drawable = drawableVersions()
+    const names = new Map()
+    const groups = [{key: "suggested", name: "Suggested", icon: "⭐", emoji: null}, ...DATA.groups]
+    for (const group of DATA.groups) for (const [e, name] of group.emoji) names.set(e, name)
+
+    this.tabs = el("div", {role: "toolbar", "aria-label": "Emoji groups", class: "emoji-tabs mt-2 grid grid-cols-10"})
+    this.scroller = el("div", {class: "emoji-scroll relative mt-1 overflow-y-auto overscroll-contain"})
+    const frag = document.createDocumentFragment()
+    this.cells = []
+    this.groups = groups.map(({key, name, icon, emoji}) => {
+      const entries = emoji
+        ? emoji.filter(([, , , version]) => drawable(version))
+        : CURATED.map(({e, k}) => [e, names.get(e) || k[0]])
+      const section = el("section", {"data-group": key, class: "pb-1"})
+      const heading = el("h3", {id: `emoji-group-${key}`, class: "px-1 pt-1.5 pb-1 text-[11px] font-semibold text-base-content/60"}, name)
+      const grid = el("div", {role: "group", "aria-labelledby": heading.id, class: "emoji-grid grid grid-cols-8 gap-0.5"})
+      const cells = entries.map(([e, label]) => {
+        const cell = el("button", {
+          type: "button",
+          tabindex: "-1",
+          "data-emoji": e,
+          "aria-label": label,
+          "aria-pressed": "false",
+          title: label,
+          class: "emoji-cell font-emoji flex size-8 cursor-pointer items-center justify-center rounded-md text-[18px] leading-none",
+        }, e)
+        grid.append(cell)
+        this.cells.push(cell)
+        return cell
+      })
+      section.append(heading, grid)
+      frag.append(section)
+      const tab = el("button", {
         type: "button",
         tabindex: "-1",
-        "data-emoji": e,
-        "aria-label": k[0],
-        title: k[0],
-        class: "emoji-cell font-emoji flex size-8 cursor-pointer items-center justify-center rounded-md text-[18px] leading-none",
-      }, e)
-      this.grid.append(cell)
-      return cell
+        "data-group-tab": key,
+        "aria-label": name,
+        title: name,
+        class: "emoji-tab font-emoji flex h-7 cursor-pointer items-center justify-center rounded-md text-[15px] leading-none",
+      }, icon)
+      this.tabs.append(tab)
+      return {key, section, tab, cells, shown: cells}
     })
+    this.scroller.append(frag)
+    this.scroller.addEventListener("scroll", this.onScroll, {passive: true})
+
     this.use = el("button", {
       type: "button",
       class: "emoji-use mt-2 flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left",
@@ -226,39 +322,57 @@ export default class EmojiPicker {
     this.use.append(this.useGlyph, el("span", {class: "flex-1"}, "Use this emoji"), el("kbd", {class: "text-[11px] opacity-60", "aria-hidden": "true"}, "↵"))
     this.none = el("p", {"aria-live": "polite", class: "px-1 pt-2 text-xs text-base-content/60 empty:hidden"})
     this.remove = el("button", {type: "button", "data-remove": "", class: "emoji-remove cursor-pointer rounded px-1 py-0.5 text-xs"}, "Remove icon")
-    const hint = el("span", {class: "ml-auto text-[11px] text-base-content/60"}, "All emoji: ")
+    const hint = el("span", {class: "ml-auto text-[11px] text-base-content/60"}, "Skin tones: ")
     hint.append(el("span", {class: "kbd-mac"}, "⌃⌘Space"), el("span", {class: "kbd-other"}, "Win + ."))
-    const foot = el("div", {class: "mt-2 flex items-center gap-2 border-t border-base-300 px-1 pt-1.5"})
+    const foot = el("div", {class: "mt-1 flex items-center gap-2 border-t border-base-300 px-1 pt-1.5"})
     foot.append(this.remove, hint)
-    this.root.replaceChildren(this.search, this.error, this.grid, this.use, this.none, foot)
+    this.root.replaceChildren(this.search, this.error, this.tabs, this.scroller, this.use, this.none, foot)
     this.built = true
   }
 
-  visibleCells() { return this.cells.filter(c => !c.hidden && !this.grid.hidden) }
-
+  // Hides what the search doesn't match, and the groups left empty (and,
+  // while searching, Suggested, whose emoji are in their own groups too).
   filter() {
     const value = this.search.value.trim()
     this.error.textContent = ""
     const emoji = singleEmoji(value)
     this.use.hidden = !emoji
-    this.grid.hidden = !!emoji
+    this.tabs.hidden = this.scroller.hidden = !!emoji
     this.useGlyph.textContent = emoji || ""
     this.use.setAttribute("aria-label", emoji ? `Use ${emoji}` : "Use this emoji")
-    let shown = 0
-    if (!emoji) {
-      const matches = new Set(filterCurated(value).map(c => c.e))
-      for (const cell of this.cells) {
-        cell.hidden = !matches.has(cell.dataset.emoji)
-        if (!cell.hidden) shown++
+    const matches = emoji ? null : searchEmoji(value)
+    const set = matches && new Set(matches)
+    this.visible = []
+    this.where = new Map()
+    for (const group of this.groups) {
+      const off = !!set && group.key === "suggested"
+      group.shown = []
+      for (const cell of group.cells) {
+        const hidden = off || (!!set && !set.has(cell.dataset.emoji))
+        if (cell.hidden !== hidden) cell.hidden = hidden
+        if (!hidden) group.shown.push(cell)
+      }
+      const empty = group.shown.length === 0
+      if (group.section.hidden !== empty) group.section.hidden = empty
+      group.tab.disabled = empty
+      if (!emoji) {
+        group.shown.forEach((cell, i) => this.where.set(cell, [this.visible.length, i]))
+        if (!empty) this.visible.push(group)
       }
     }
-    this.none.textContent = !emoji && shown === 0 ? "No match. Type or paste the emoji itself." : ""
+    this.none.textContent = !emoji && this.visible.length === 0 ? "No match. Type or paste the emoji itself." : ""
+    this.scroller.scrollTop = 0
     this.rove(this.visibleCells()[0])
+    this.markTab()
   }
+
+  visibleCells() { return this.visible.flatMap(group => group.shown) }
 
   // One Tab stop for the grid: the cell last moved to.
   rove(cell) {
-    for (const c of this.cells) c.tabIndex = c === cell ? 0 : -1
+    if (this.roving) this.roving.tabIndex = -1
+    this.roving = cell || null
+    if (cell) cell.tabIndex = 0
   }
 
   focusCell(cell) {
@@ -267,7 +381,37 @@ export default class EmojiPicker {
     cell.focus()
   }
 
+  // And one for the tabs.
+  roveTab(tab) {
+    for (const group of this.groups) group.tab.tabIndex = group.tab === tab ? 0 : -1
+  }
+
+  // The tab of the group at the top of the panel, which is also the tabs' Tab
+  // stop.
+  markTab() {
+    const top = this.scroller.scrollTop + 4
+    let at = this.visible[0]
+    for (const group of this.visible) if (group.section.offsetTop <= top) at = group
+    for (const group of this.groups) {
+      if (group === at) group.tab.setAttribute("aria-current", "true")
+      else group.tab.removeAttribute("aria-current")
+    }
+    this.currentTab = at && at.tab
+    this.roveTab(this.currentTab)
+  }
+
+  jump(key) {
+    const group = this.visible.find(g => g.key === key)
+    if (!group) return null
+    this.scroller.scrollTop = group.section.offsetTop
+    this.rove(group.shown[0])
+    this.markTab()
+    return group
+  }
+
   click(e) {
+    const tab = e.target.closest("[data-group-tab]")
+    if (tab) { this.jump(tab.dataset.groupTab); return }
     const cell = e.target.closest("[data-emoji]")
     if (cell) { this.pick(cell.dataset.emoji); return }
     if (e.target.closest(".emoji-use")) { this.pick(this.useGlyph.textContent); return }
@@ -298,12 +442,32 @@ export default class EmojiPicker {
     }
   }
 
+  // The cell below (or above) in the grid: the same column, and past the
+  // last (or first) row of a group, the same column of the next (or
+  // previous) one, or its last cell when that row is shorter.
+  below(cell, step) {
+    const [g, i] = this.where.get(cell)
+    const cells = this.visible[g].shown
+    const col = i % COLUMNS
+    if (step > 0) {
+      if (i + COLUMNS < cells.length) return cells[i + COLUMNS]
+      if (Math.floor(i / COLUMNS) < Math.floor((cells.length - 1) / COLUMNS)) return cells[cells.length - 1]
+      const next = this.visible[g + 1]
+      return next ? next.shown[Math.min(col, next.shown.length - 1)] : cell
+    }
+    if (i >= COLUMNS) return cells[i - COLUMNS]
+    const prev = this.visible[g - 1]
+    if (!prev) return null
+    const last = prev.shown.length - 1
+    return prev.shown[Math.min(last - (last % COLUMNS) + col, last)]
+  }
+
   key(e) {
     // Enter or arrows while an IME is composing belong to the IME
     if (e.isComposing) return
-    const cells = this.visibleCells()
-    const at = cells.indexOf(e.target)
     const inSearch = e.target === this.search
+    const inCell = this.where && this.where.has(e.target)
+    const tab = e.target.closest && e.target.closest("[data-group-tab]")
 
     switch (e.key) {
       case "Escape":
@@ -313,49 +477,60 @@ export default class EmojiPicker {
       case "Enter":
         if (!inSearch) return
         if (!this.use.hidden) this.pick(this.useGlyph.textContent)
-        else if (cells[0]) this.pick(cells[0].dataset.emoji)
+        else if (this.visible[0]) this.pick(this.visible[0].shown[0].dataset.emoji)
         break
       case "ArrowDown":
         if (inSearch) {
           if (!this.use.hidden) this.use.focus()
-          else this.focusCell(cells[0])
-        } else if (at >= 0) {
-          this.focusCell(cells[at + COLUMNS] || cells[at])
+          else this.focusCell(this.visibleCells()[0])
+        } else if (inCell) {
+          this.focusCell(this.below(e.target, 1))
+        } else if (tab) {
+          // into that group, at its first cell
+          const group = this.jump(tab.dataset.groupTab)
+          if (group) this.focusCell(group.shown[0])
         } else return
         break
       case "ArrowUp":
-        if (at >= COLUMNS) this.focusCell(cells[at - COLUMNS])
-        else if (at >= 0 || e.target === this.use) this.search.focus()
+        if (inCell) {
+          const up = this.below(e.target, -1)
+          if (up) this.focusCell(up)
+          else this.search.focus()
+        } else if (e.target === this.use) this.search.focus()
         else return
         break
       case "ArrowRight":
-        if (at < 0) return
-        this.focusCell(cells[Math.min(at + 1, cells.length - 1)])
+      case "ArrowLeft": {
+        const step = e.key === "ArrowRight" ? 1 : -1
+        if (tab) {
+          const tabs = this.visible.map(g => g.tab)
+          const next = tabs[Math.max(0, Math.min(tabs.indexOf(tab) + step, tabs.length - 1))]
+          this.roveTab(next)
+          next.focus()
+        } else if (inCell) {
+          const cells = this.visibleCells()
+          this.focusCell(cells[Math.max(0, Math.min(cells.indexOf(e.target) + step, cells.length - 1))])
+        } else return
         break
-      case "ArrowLeft":
-        if (at < 0) return
-        this.focusCell(cells[Math.max(at - 1, 0)])
-        break
+      }
       case "Home":
-        if (at < 0) return
-        this.focusCell(cells[0])
+      case "End": {
+        if (!inCell) return
+        const cells = this.visibleCells()
+        this.focusCell(e.key === "Home" ? cells[0] : cells[cells.length - 1])
         break
-      case "End":
-        if (at < 0) return
-        this.focusCell(cells[cells.length - 1])
-        break
+      }
       case "Tab": {
-        // focus stays inside: search → grid (or Use) → Remove → search
+        // focus stays inside: search → tabs → grid (or Use) → Remove → search
         const stops = [this.search]
         if (!this.use.hidden) stops.push(this.use)
-        else {
-          const roving = cells.find(c => c.tabIndex === 0) || cells[0]
-          if (roving) stops.push(roving)
+        else if (this.visible.length) {
+          stops.push(this.currentTab || this.visible[0].tab)
+          stops.push(this.roving || this.visible[0].shown[0])
         }
         if (!this.remove.hidden) stops.push(this.remove)
-        const from = stops.findIndex(s => s === e.target || (s.dataset.emoji && at >= 0))
-        const next = stops[(from + (e.shiftKey ? -1 : 1) + stops.length) % stops.length]
-        next.focus()
+        const from = inCell ? stops.indexOf(this.roving) : tab ? stops.findIndex(s => s.dataset.groupTab) : stops.indexOf(e.target)
+        stops[(from + (e.shiftKey ? -1 : 1) + stops.length) % stops.length].focus()
         break
       }
       default:

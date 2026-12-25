@@ -594,12 +594,19 @@ ul[data-section-id] > li[data-channel-id]::before {
 .emoji-slot:hover { color: var(--color-base-content); }
 .emoji-slot[aria-expanded="true"] { box-shadow: 0 0 0 2px color-mix(in oklab, var(--color-primary) 50%, transparent); }
 /* The picker (assets/js/sidebar/emoji_picker.js), on the menu's surface. */
-.emoji-picker { width: 17rem; max-width: calc(100vw - 8px); padding: 0.5rem; }
+.emoji-picker { width: 18rem; max-width: calc(100vw - 8px); padding: 0.5rem; }
+/* The whole set scrolls in a fixed panel under the group tabs. */
+.emoji-picker .emoji-scroll { height: min(16rem, 45vh); scrollbar-width: thin; }
+.emoji-picker .emoji-tab { color: inherit; opacity: 0.55; }
+.emoji-picker .emoji-tab:is(:hover, :focus-visible):not(:disabled) { background: var(--color-base-200); opacity: 1; outline: none; }
+.emoji-picker .emoji-tab[aria-current="true"] { opacity: 1; box-shadow: inset 0 -2px 0 var(--color-primary); }
+.emoji-picker .emoji-tab:disabled { opacity: 0.2; cursor: default; }
 .emoji-picker .emoji-cell:is(:hover, :focus-visible), .emoji-picker :is(.emoji-use, .emoji-remove):is(:hover, :focus-visible) { background: var(--color-base-200); outline: none; }
 .emoji-picker .emoji-cell[aria-pressed="true"] { background: color-mix(in oklab, var(--color-primary) 15%, transparent); box-shadow: 0 0 0 2px color-mix(in oklab, var(--color-primary) 60%, transparent); }
 .emoji-picker[aria-busy="true"] :is(.emoji-grid, .emoji-use, .emoji-remove) { opacity: 0.6; }
 .emoji-picker [hidden] { display: none; }
-@media (forced-colors: active) { .emoji-picker :is(.emoji-cell, .emoji-use, .emoji-remove):focus { outline: 2px solid Highlight; outline-offset: -2px; } }
+@media (forced-colors: active) { .emoji-picker :is(.emoji-cell, .emoji-use, .emoji-remove, .emoji-tab):focus { outline: 2px solid Highlight; outline-offset: -2px; } }
+@media (forced-colors: active) { .emoji-picker .emoji-tab[aria-current="true"] { border-bottom: 2px solid Highlight; } }
 @media (forced-colors: active) { .emoji-picker .emoji-cell[aria-pressed="true"], .emoji-slot[aria-expanded="true"] { outline: 2px solid Highlight; outline-offset: -2px; } }
 /* Dragging: the zone under the pointer, and a strip to drop a channel out of
    its section when the project has no unsectioned channels to aim at. */
