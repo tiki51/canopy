@@ -208,6 +208,54 @@ defmodule Canopy.MCP.AssistantTurnsTest do
       assert label =~ new_name
     end
 
+    test "section_create and section_rename set, keep and remove an icon", ctx do
+      alias Canopy.Channels.Sections
+      repo = ctx.repository.id
+
+      assert {:ok, "Created section 🚀 Releases."} =
+               call(Tools.SectionCreate, %{name: "Releases", icon: "🚀"}, ctx.in_chat)
+
+      assert %{icon: "🚀"} = Sections.find_by_name(repo, "Releases")
+
+      # an icon alone keeps the name
+      assert {:ok, "Set Releases's icon to 🚢."} =
+               call(Tools.SectionRename, %{section: "Releases", icon: "🚢"}, ctx.in_chat)
+
+      # a name alone keeps the icon
+      assert {:ok, "Renamed section Releases to 🚢 Ships."} =
+               call(Tools.SectionRename, %{section: "Releases", name: "Ships"}, ctx.in_chat)
+
+      assert {:ok, "Removed Ships's icon."} =
+               call(Tools.SectionRename, %{section: "Ships", icon: ""}, ctx.in_chat)
+
+      assert %{name: "Ships", icon: nil} = Sections.find_by_name(repo, "Ships")
+
+      assert {:error, "give a new name, an icon, or both"} =
+               call(Tools.SectionRename, %{section: "Ships"}, ctx.in_chat)
+
+      assert {:error, reason} =
+               call(Tools.SectionRename, %{section: "Ships", icon: "ab"}, ctx.in_chat)
+
+      assert reason =~ "icon must be a single emoji"
+
+      assert {:error, reason} =
+               call(Tools.SectionRename, %{section: "Ships", name: ""}, ctx.in_chat)
+
+      assert reason =~ "can't be blank"
+      assert %{name: "Ships", icon: nil} = Sections.find_by_name(repo, "Ships")
+    end
+
+    test "Actions.section_rename keeps the name when args carry none", ctx do
+      alias Canopy.Assistant.Actions
+      alias Canopy.Channels.Sections
+      {:ok, section} = Sections.create(ctx.repository.id, "Releases")
+
+      assert {:ok, [%{"label" => "Set Releases's icon to 🚀"}]} =
+               Actions.section_rename(%{"section_id" => section.id, "icon" => "🚀"}, ctx.pa.id)
+
+      assert %{name: "Releases", icon: "🚀"} = Sections.get(section.id)
+    end
+
     test "a destructive tool queues a confirm card and runs nothing (CF-01)", ctx do
       assert {:ok, text} = call(Tools.ChannelArchive, %{channel: ctx.other.name}, ctx.in_chat)
       assert text =~ "End your turn"

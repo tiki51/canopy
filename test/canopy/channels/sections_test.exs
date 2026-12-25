@@ -110,6 +110,66 @@ defmodule Canopy.Channels.SectionsTest do
     assert {:ok, %Section{name: "ALPHA"}} = Sections.rename(Sections.get(a.id), "ALPHA")
   end
 
+  describe "icons" do
+    test "create/3 stores an icon, create/2 none, and a bad one inserts nothing", %{
+      repository: repo
+    } do
+      Channels.subscribe()
+      assert {:ok, %Section{icon: "🚀"} = releases} = Sections.create(repo.id, "Releases", " 🚀 ")
+      assert_receive {:channels, :changed}
+      assert Sections.get(releases.id).icon == "🚀"
+      assert {:ok, %Section{icon: nil}} = Sections.create(repo.id, "Bugs")
+
+      assert {:error, cs} = Sections.create(repo.id, "Docs", "ab")
+      assert %{icon: ["must be a single emoji"]} = errors_on(cs)
+      assert {:error, _} = Sections.create(repo.id, "Docs", "🚀" <> <<0xFF>>)
+      assert {:error, cs} = Sections.create(repo.id, "Docs", %{"a" => 1})
+      assert %{icon: ["is invalid"]} = errors_on(cs)
+      assert names(repo.id) == ["Bugs", "Releases"]
+      assert positions(repo.id) == [0, 1]
+    end
+
+    test "rename/3 keeps, sets, and changes the icon with the name", %{repository: repo} do
+      {:ok, s} = Sections.create(repo.id, "Releases", "🚀")
+      Channels.subscribe()
+
+      assert {:ok, %Section{name: "Ships", icon: "🚀"}} = Sections.rename(s, "Ships")
+      assert {:ok, %Section{name: "Ships", icon: "🚢"}} = Sections.rename(s, "Ships", "🚢")
+      assert_receive {:channels, :changed}
+
+      assert {:ok, %Section{name: "Boats", icon: "⛵"}} =
+               Sections.rename(Sections.get(s.id), "Boats", "⛵")
+
+      assert {:error, cs} = Sections.rename(Sections.get(s.id), "Other", "ab")
+      assert %{icon: ["must be a single emoji"]} = errors_on(cs)
+      assert %Section{name: "Boats", icon: "⛵"} = Sections.get(s.id)
+    end
+
+    test "rename/3 clears an icon that was set", %{repository: repo} do
+      for blank <- ["", nil, "  "] do
+        {:ok, s} = Sections.create(repo.id, "S" <> unique_suffix(), "🚀")
+        assert {:ok, %Section{icon: nil}} = Sections.rename(s, s.name, blank), inspect(blank)
+        assert Sections.get(s.id).icon == nil, inspect(blank)
+        assert Sections.get(s.id).name == s.name
+      end
+    end
+
+    test "error_message/1 puts the name's error before the icon's", %{repository: repo} do
+      {:error, cs} = Sections.create(repo.id, "  ", "ab")
+      assert Sections.error_message(cs) == "Name can't be blank"
+      {:error, cs} = Sections.create(repo.id, "Docs", "ab")
+      assert Sections.error_message(cs) == "Icon must be a single emoji"
+      {:error, cs} = Sections.create(repo.id, "Docs", 1)
+      assert Sections.error_message(cs) == "Icon is invalid"
+      {:error, cs} = Sections.create("repo_missing", "Docs")
+      assert Sections.error_message(cs) == "That section couldn't be saved."
+    end
+
+    test "find_or_create/2 makes sections without an icon", %{repository: repo} do
+      assert {:ok, %Section{icon: nil, created?: true}} = Sections.find_or_create(repo.id, "New")
+    end
+  end
+
   test "move/2 takes a final index, clamps it and keeps positions contiguous", %{repository: repo} do
     {:ok, c} = Sections.create(repo.id, "C")
     {:ok, _b} = Sections.create(repo.id, "B")

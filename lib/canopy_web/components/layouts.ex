@@ -428,6 +428,17 @@ defmodule CanopyWeb.Layouts do
       class="sidebar-menu"
     >
     </div>
+    <%!-- The section editor's emoji picker (assets/js/sidebar/emoji_picker.js),
+         opened from the icon slot; built by the hook on first open. --%>
+    <div
+      id="sidebar-emoji-picker"
+      popover="auto"
+      role="dialog"
+      aria-label="Choose a section icon"
+      phx-update="ignore"
+      class="sidebar-menu emoji-picker"
+    >
+    </div>
     <div id="sidebar-undo-toast" phx-hook="UndoToast" phx-update="ignore" aria-live="polite"></div>
     """
   end

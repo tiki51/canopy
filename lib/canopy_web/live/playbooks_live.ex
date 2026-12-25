@@ -1283,7 +1283,8 @@ defmodule CanopyWeb.PlaybooksLive do
         do: Runs.channel_name(repository_id, channel_name, playbook.name, params["brief"]),
         else: channel_name
 
-    sections = section_names(socket.assigns.repositories, repository_id)
+    section_options = section_options(socket.assigns.repositories, repository_id)
+    sections = Enum.map(section_options, &elem(&1, 1))
 
     {section, section_new} =
       start_section(params, sections, repository_id, socket.assigns.definition)
@@ -1309,14 +1310,18 @@ defmodule CanopyWeb.PlaybooksLive do
     socket
     |> assign(:start_form, form)
     |> assign(:start_new_name, new_name)
-    |> assign(:start_sections, sections)
+    |> assign(:start_section_options, section_options)
   end
 
-  # The repository's sections by position, from Nav's repositories.
-  defp section_names(repositories, repository_id) do
+  # The repository's sections by position, from Nav's repositories, as
+  # `{label, name}`: the option reads "🚀 Releases", its value is the name.
+  defp section_options(repositories, repository_id) do
     case Enum.find(repositories, &(&1.id == repository_id)) do
-      %{sections: sections} when is_list(sections) -> Enum.map(sections, & &1.name)
-      _ -> []
+      %{sections: sections} when is_list(sections) ->
+        Enum.map(sections, &{SectionPicker.label(&1), &1.name})
+
+      _ ->
+        []
     end
   end
 
@@ -2223,11 +2228,11 @@ defmodule CanopyWeb.PlaybooksLive do
                 <select id="start-section" name="start[section]" class="select select-sm w-48">
                   <option value="" selected={@start_form[:section].value == ""}>No section</option>
                   <option
-                    :for={name <- @start_sections}
+                    :for={{label, name} <- @start_section_options}
                     value={name}
                     selected={name == @start_form[:section].value}
                   >
-                    {name}
+                    {label}
                   </option>
                   <option
                     value={SectionPicker.new()}

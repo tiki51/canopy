@@ -159,27 +159,34 @@ defmodule Canopy.Assistant.Actions do
 
   # -- Sections ----------------------------------------------------------------------
 
-  def section_create(%{"repository_id" => repo, "name" => name}, _by) do
-    with {:ok, section} <- Sections.create(repo, name) do
-      {:ok, [receipt("Created section #{section.name}", repository_href(repo))]}
+  # An absent "icon" keeps the icon (none, for a new section); "" removes it.
+  # An absent "name" on a rename keeps the name.
+  def section_create(%{"repository_id" => repo, "name" => name} = args, _by) do
+    with {:ok, section} <- Sections.create(repo, name, args["icon"]) do
+      {:ok, [receipt("Created section #{section_label(section)}", repository_href(repo))]}
     end
     |> errors()
   end
 
-  def section_rename(%{"section_id" => id, "name" => name}, _by) do
-    with %{} = section <- Sections.get(id) || {:error, "that section no longer exists"},
-         old = section.name,
-         {:ok, section} <- Sections.rename(section, name) do
-      {:ok,
-       [
-         receipt(
-           "Renamed section #{old} to #{section.name}",
-           repository_href(section.repository_id)
-         )
-       ]}
+  def section_rename(%{"section_id" => id} = args, _by) do
+    with %{} = old <- Sections.get(id) || {:error, "that section no longer exists"},
+         {:ok, section} <-
+           Sections.rename(old, Map.get(args, "name", old.name), Map.get(args, "icon", :keep)) do
+      {:ok, [receipt(rename_label(old, section), repository_href(section.repository_id))]}
     end
     |> errors()
   end
+
+  defp section_label(%{icon: nil, name: name}), do: name
+  defp section_label(%{icon: icon, name: name}), do: "#{icon} #{name}"
+
+  # an unchanged section reads as a rename, as it did before icons
+  defp rename_label(%{name: old, icon: old_icon}, %{name: new, icon: new_icon} = section)
+       when old != new or old_icon == new_icon,
+       do: "Renamed section #{old} to #{section_label(section)}"
+
+  defp rename_label(_old, %{icon: nil, name: name}), do: "Removed #{name}'s icon"
+  defp rename_label(_old, %{icon: icon, name: name}), do: "Set #{name}'s icon to #{icon}"
 
   def section_delete(%{"section_id" => id}, _by) do
     with %{} = section <- Sections.get(id) || {:error, "that section no longer exists"},

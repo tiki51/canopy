@@ -1,7 +1,7 @@
 defmodule Canopy.MCP.Tools.SectionCreate do
   @moduledoc """
-  Create a section in a project's sidebar (added last). Personal assistant
-  only, in its chat.
+  Create a section in a project's sidebar (added first), optionally with an
+  emoji icon. Personal assistant only, in its chat.
   """
 
   use Anubis.Server.Component, type: :tool
@@ -13,6 +13,8 @@ defmodule Canopy.MCP.Tools.SectionCreate do
     field :canopy_session_id, :string, description: Tool.identity_description()
     field :name, {:required, :string}, description: "The section's name."
 
+    field :icon, :string, description: "An optional emoji shown before the name, e.g. 🚀."
+
     field :repository, :string,
       description: "Project name or id. Defaults to this chat's project."
   end
@@ -22,14 +24,16 @@ defmodule Canopy.MCP.Tools.SectionCreate do
     Tool.run(params, frame, fn ctx, params ->
       with :ok <- Tool.assistant_only(ctx, session_only: true),
            {:ok, repository} <- Tool.resolve_repository(ctx, Map.get(params, :repository)) do
-        Tool.pa_receipts(
-          ctx,
-          Actions.section_create(
-            %{"repository_id" => repository.id, "name" => Map.get(params, :name) || ""},
-            ctx.agent.id
-          )
-        )
+        args =
+          %{"repository_id" => repository.id, "name" => Map.get(params, :name) || ""}
+          |> put_given("icon", Map.get(params, :icon))
+
+        Tool.pa_receipts(ctx, Actions.section_create(args, ctx.agent.id))
       end
     end)
   end
+
+  # nil is an omitted field: leave the key out
+  defp put_given(args, _key, nil), do: args
+  defp put_given(args, key, value), do: Map.put(args, key, value)
 end

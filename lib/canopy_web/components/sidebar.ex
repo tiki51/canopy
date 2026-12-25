@@ -152,14 +152,24 @@ defmodule CanopyWeb.Sidebar do
       id={"sidebar-section-#{@section.id}"}
       data-section-id={@section.id}
       data-section-name={@section.name}
+      data-section-icon={@section.icon}
       data-index={@index}
       data-first={@index == 0}
       data-last={@last?}
       data-collapsed={@section.collapsed}
       aria-labelledby={"sidebar-section-label-#{@section.id}"}
-      class="sidebar-drop mt-1 flex flex-col gap-px rounded-md"
+      class="sidebar-drop mt-3 flex flex-col gap-px rounded-md"
     >
-      <li class="group/head relative flex items-center rounded-md" data-section-header>
+      <%!-- A tinted band, 28px with or without an icon: the icon (decorative,
+           so the toggle still reads the name), the name, the dot and count
+           when collapsed, then the chevron at the right edge. The ⋯ can't sit
+           inside the toggle, so it floats over a spacer that opens on hover
+           or focus (always, on touch). The rows' indent and rail are CSS
+           (app.css), so a row dragged in gets them at once. --%>
+      <li
+        class="group/head relative flex h-7 items-center rounded-md bg-base-content/[.05] hover:bg-base-content/[.09]"
+        data-section-header
+      >
         <button
           type="button"
           id={"sidebar-section-toggle-#{@section.id}"}
@@ -169,26 +179,38 @@ defmodule CanopyWeb.Sidebar do
           phx-click="toggle_section"
           phx-value-id={@section.id}
           phx-value-collapsed={to_string(!@section.collapsed)}
-          class="flex min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-left text-xs text-base-content/60 hover:text-base-content"
+          class="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-2 text-left text-[13px] font-semibold text-base-content"
         >
-          <.icon
-            name="hero-chevron-right-mini"
-            class={["size-3 shrink-0", !@section.collapsed && "rotate-90"]}
-          />
-          <span id={"sidebar-section-label-#{@section.id}"} class="truncate">{@section.name}</span>
           <span
-            :if={@section.collapsed}
-            id={"sidebar-section-count-#{@section.id}"}
-            class="shrink-0 text-base-content/50"
-          >
-            {@open_count}
-          </span>
+            :if={@section.icon}
+            id={"sidebar-section-icon-#{@section.id}"}
+            aria-hidden="true"
+            class="font-emoji w-[18px] shrink-0 text-center text-[15px] leading-none"
+          >{@section.icon}</span>
+          <span id={"sidebar-section-label-#{@section.id}"} class="truncate">{@section.name}</span>
           <span
             :if={@section.collapsed and @dot?}
             id={"sidebar-section-dot-#{@section.id}"}
             class="size-1.5 shrink-0 rounded-full bg-secondary"
             title="Something inside is unread or needs you"
           />
+          <span class="ml-auto flex shrink-0 items-center gap-1">
+            <span
+              :if={@section.collapsed}
+              id={"sidebar-section-count-#{@section.id}"}
+              class="rounded-full bg-base-content/10 px-1.5 text-[10px] leading-4 font-semibold text-base-content/60"
+            >
+              {@open_count}
+            </span>
+            <span
+              aria-hidden="true"
+              class="w-0 group-hover/head:w-5 group-focus-within/head:w-5 pointer-coarse:w-9"
+            ></span>
+            <.icon
+              name="hero-chevron-right-mini"
+              class={["size-4 text-base-content/40", !@section.collapsed && "rotate-90"]}
+            />
+          </span>
         </button>
         <.section_editor
           id={"sidebar-rename-section-#{@section.id}"}
@@ -205,10 +227,10 @@ defmodule CanopyWeb.Sidebar do
           aria-label={"Actions for section #{@section.name}"}
           title="Section actions"
           class={[
-            "mr-1 flex size-5 shrink-0 items-center justify-center rounded text-base-content/60",
+            "absolute top-1/2 right-6 flex size-5 -translate-y-1/2 items-center justify-center rounded text-base-content/60",
             "opacity-0 hover:bg-base-300 hover:text-base-content",
             "group-hover/head:opacity-100 group-focus-within/head:opacity-100",
-            "pointer-coarse:size-8 pointer-coarse:-my-1.5 pointer-coarse:text-base-content/40 pointer-coarse:opacity-100"
+            "pointer-coarse:size-8 pointer-coarse:text-base-content/40 pointer-coarse:opacity-100"
           ]}
         >
           <.icon name="hero-ellipsis-horizontal-mini" class="size-4" />
@@ -360,9 +382,10 @@ defmodule CanopyWeb.Sidebar do
 
   # Naming a section in place. The wrapper is shown and hidden by the hook
   # through `this.js()` (sticky across patches); the form inside is ignored by
-  # LiveView, so what is typed and the error line belong to the hook. The form
-  # has no phx-change or phx-submit: the hook sends `create_section` or
-  # `rename_section` itself and reads the reply.
+  # LiveView, so what is typed, the icon slot and the error line belong to the
+  # hook. The form has no phx-change or phx-submit: the hook sends
+  # `create_section` or `rename_section` itself and reads the reply. The slot
+  # opens the emoji picker (#sidebar-emoji-picker, in the layout).
   defp section_editor(assigns) do
     ~H"""
     <div
@@ -373,9 +396,26 @@ defmodule CanopyWeb.Sidebar do
       data-section-id={@section_id}
     >
       <div id={"#{@id}-box"} phx-update="ignore">
-        <form id={"#{@id}-form"} class="flex flex-col gap-0.5 px-1 py-0.5" autocomplete="off">
-          <label class="flex items-center gap-1 rounded-md border border-primary/60 bg-base-100 px-1.5 py-0.5 text-xs shadow-xs focus-within:ring-1 focus-within:ring-primary/40">
-            <.icon name="hero-chevron-down-mini" class="size-3 shrink-0 text-base-content/40" />
+        <form
+          id={"#{@id}-form"}
+          class={["flex flex-col gap-0.5 px-1", @mode == "create" && "py-0.5"]}
+          autocomplete="off"
+        >
+          <div class="flex h-7 items-center gap-1 rounded-md border border-primary/60 bg-base-100 px-0.5 text-xs shadow-xs focus-within:ring-1 focus-within:ring-primary/40">
+            <button
+              type="button"
+              id={"#{@id}-icon"}
+              data-icon-slot
+              aria-haspopup="dialog"
+              aria-expanded="false"
+              aria-controls="sidebar-emoji-picker"
+              aria-label="Add section icon"
+              title="Section icon"
+              class="emoji-slot flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md"
+            >
+              <span data-icon-empty class="hero-face-smile-mini size-4"></span>
+              <span data-icon-glyph class="font-emoji hidden text-[15px] leading-none"></span>
+            </button>
             <input
               type="text"
               name="name"
@@ -387,10 +427,10 @@ defmodule CanopyWeb.Sidebar do
               aria-describedby={"#{@id}-error"}
               class="min-w-0 flex-1 border-0 bg-transparent p-0 text-xs outline-none focus:ring-0"
             />
-            <span class="shrink-0 text-[10px] text-base-content/50" aria-hidden="true">
+            <span class="shrink-0 pr-1 text-[10px] text-base-content/50" aria-hidden="true">
               ↵ to save
             </span>
-          </label>
+          </div>
           <p id={"#{@id}-error"} class="px-1 text-[11px] text-error empty:hidden" role="alert"></p>
         </form>
       </div>

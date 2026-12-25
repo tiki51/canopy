@@ -320,19 +320,28 @@ defmodule CanopyWeb.Nav do
 
   defp handle_event(_event, _params, socket), do: {:cont, socket}
 
-  defp sidebar_event("create_section", %{"repository_id" => repo_id, "name" => name}, socket)
+  defp sidebar_event(
+         "create_section",
+         %{"repository_id" => repo_id, "name" => name} = params,
+         socket
+       )
        when is_binary(repo_id) do
-    case Sections.create(repo_id, to_string(name)) do
+    case Sections.create(repo_id, to_string(name), icon_param(params, nil)) do
       {:ok, section} -> {:halt, %{ok: true, id: section.id}, refresh_nav(socket)}
-      {:error, changeset} -> inline_error(socket, Sections.error_message(changeset))
+      {:error, changeset} -> section_error(socket, changeset)
     end
   end
 
-  defp sidebar_event("rename_section", %{"id" => id, "name" => name}, socket) do
+  # Without "name" it keeps the one just loaded: the icon picker saves
+  # `{id, icon}` alone, so a sidebar showing an older name can't undo a
+  # rename made elsewhere meanwhile.
+  defp sidebar_event("rename_section", %{"id" => id} = params, socket) do
     with_section(socket, id, fn section ->
-      case Sections.rename(section, to_string(name)) do
+      name = params |> Map.get("name", section.name) |> to_string()
+
+      case Sections.rename(section, name, icon_param(params, :keep)) do
         {:ok, _} -> ok(socket)
-        {:error, changeset} -> inline_error(socket, Sections.error_message(changeset))
+        {:error, changeset} -> section_error(socket, changeset)
       end
     end)
   end
@@ -457,8 +466,24 @@ defmodule CanopyWeb.Nav do
   defp failed(socket, message),
     do: {:halt, %{ok: false, error: message}, put_flash(socket, :error, message)}
 
-  # The naming fields show their error inline, so no flash.
-  defp inline_error(socket, message), do: {:halt, %{ok: false, error: message}, socket}
+  # The naming fields show their error inline, so no flash. The reply says
+  # which field was refused (the name first), so the editor can focus the
+  # icon slot or the name input.
+  defp section_error(socket, changeset) do
+    field =
+      if Keyword.has_key?(changeset.errors, :icon) and
+           not Keyword.has_key?(changeset.errors, :name),
+         do: "icon",
+         else: "name"
+
+    {:halt, %{ok: false, error: Sections.error_message(changeset), field: field}, socket}
+  end
+
+  # A section event's "icon": absent is the default (keep it, or none for a
+  # new section); anything else goes to the changeset as given, so "" clears
+  # and a non-string is refused by the cast.
+  defp icon_param(%{"icon" => icon}, _default), do: icon
+  defp icon_param(_params, default), do: default
 
   defp to_index(index) when is_integer(index), do: index
 

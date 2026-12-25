@@ -122,6 +122,31 @@ defmodule CanopyWeb.SidebarSectionsLiveTest do
       refute has_element?(view, "#sidebar-row-#{busy.id}.hidden")
     end
 
+    test "a section's icon leads its header, hidden from the toggle's name", ctx do
+      {:ok, releases} = Sections.create(ctx.repository.id, "Releases", "🚀")
+      {:ok, plain} = Sections.create(ctx.repository.id, "Plain")
+
+      {:ok, view, _html} = page(ctx.conn)
+
+      icon = "#sidebar-section-toggle-#{releases.id} > #sidebar-section-icon-#{releases.id}"
+      assert has_element?(view, "#{icon}[aria-hidden=true].font-emoji", "🚀")
+      assert has_element?(view, "#sidebar-section-#{releases.id}[data-section-icon='🚀']")
+      assert has_element?(view, "#sidebar-section-label-#{releases.id}", "Releases")
+      refute has_element?(view, "#sidebar-section-icon-#{plain.id}")
+      refute has_element?(view, "#sidebar-section-#{plain.id}[data-section-icon]")
+
+      # the editor's slot is rendered for the hook, empty
+      assert has_element?(
+               view,
+               "#sidebar-rename-section-#{releases.id} [data-icon-slot][aria-controls=sidebar-emoji-picker]"
+             )
+
+      assert has_element?(view, "#sidebar-emoji-picker[popover=auto][role=dialog]")
+
+      {:ok, _} = Sections.rename(Sections.get(plain.id), "Plain", "🐛")
+      assert has_element?(view, "#sidebar-section-icon-#{plain.id}", "🐛")
+    end
+
     test "the open channel still shows under its collapsed section", ctx do
       {:ok, launch} = Sections.create(ctx.repository.id, "Launch")
       here = file(ctx.channel, launch)
