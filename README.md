@@ -482,7 +482,9 @@ See [Troubleshooting](docs/user-guide.md#17-troubleshooting) in the user guide.
 
 ## Security notes
 
-Canopy listens on `127.0.0.1` only unless you opt out for a run. The browser never runs
+Canopy listens on `127.0.0.1` only unless you opt out for a run. Release builds run with
+Erlang distribution off (`RELEASE_DISTRIBUTION=none`), so they open no epmd or node port;
+`bin/canopy remote`, `rpc`, `stop`, `restart` and `pid` are unavailable as a result. The browser never runs
 shell commands; agents run inside their engine, and on Claude Code and Codex anything the
 agent's permission mode and allowed tools don't cover asks first. Codex agents also inherit
 any MCP servers in Codex's `config.toml`; setting a separate Codex config directory in

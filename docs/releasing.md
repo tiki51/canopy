@@ -21,7 +21,9 @@ canopy-0.1.0-aarch64-apple-darwin.tar.gz.sha256
 
 The smoke test extracts the archive into a temporary directory, starts it with an
 isolated `HOME`, database, and files directory, waits for `GET /health`, verifies that
-the database was created during successful application startup, and terminates the service.
+the database was created during successful application startup, checks that the only TCP
+listener is the HTTP port on `127.0.0.1` and that no epmd was started, and terminates the
+service.
 
 ## Publish from GitHub Actions
 
@@ -41,6 +43,8 @@ Code or OpenCode; both remain separately installed engines.
 
 The Homebrew service must provide stable values for `HOME`, `DATABASE_PATH`,
 `CANOPY_FILES_DIR`, `SECRET_KEY_BASE`, `PORT`, `CANOPY_URL`, and `PATH`. Keep the listener
-and `CANOPY_URL` on loopback. Preserve the database and files directory during upgrades,
+and `CANOPY_URL` on loopback. `rel/env.sh.eex` turns Erlang distribution off, because the
+node cookie ships inside the public archive; stop the service with a signal (launchd's
+SIGTERM), not `bin/canopy stop`. Preserve the database and files directory during upgrades,
 and back up both before rollback. Canopy automatically runs pending migrations when the
 release starts; `bin/migrate` is available for an explicit one-shot migration.

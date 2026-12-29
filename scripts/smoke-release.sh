@@ -26,7 +26,6 @@ export CANOPY_FILES_DIR="$root/state/files"
 export SECRET_KEY_BASE="0123456789012345678901234567890123456789012345678901234567890123"
 export PORT="$port"
 export CANOPY_URL="http://127.0.0.1:$port"
-export RELEASE_NODE="canopy_smoke_$$@localhost"
 
 unset PHX_SERVER
 seed_output="$("$root/bin/canopy" eval 'Canopy.Release.seed()')"
@@ -63,6 +62,20 @@ case "$response" in
 esac
 
 test -f "$DATABASE_PATH"
+
+# The release must not expose Erlang distribution: the only listener is the
+# HTTP port on loopback, and no epmd is started from this release.
+listeners="$(lsof -nP -a -p "$(lsof -nP -tiTCP:"$port" -sTCP:LISTEN)" -iTCP -sTCP:LISTEN -Fn | sed -n 's/^n//p' | sort -u)"
+if [ "$listeners" != "127.0.0.1:$port" ]; then
+  printf 'unexpected listeners:\n%s\n' "$listeners" >&2
+  exit 1
+fi
+
+if pgrep -f "$root/erts-.*/bin/epmd" > /dev/null; then
+  echo "release started epmd" >&2
+  exit 1
+fi
+
 kill -TERM "$pid"
 wait "$pid" || true
 pid=""
