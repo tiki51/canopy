@@ -16,10 +16,24 @@ defmodule Canopy.MCP.Tools.MemoryRead do
   @impl true
   def execute(params, frame) do
     Tool.run(params, frame, fn ctx, _params ->
-      case Memory.get(ctx.agent.id) do
-        "" -> {:ok, "Your memory is empty. Write to it with canopy_memory_write."}
-        body -> {:ok, body}
-      end
+      if Canopy.Vault.enabled?(), do: vault(ctx), else: memory(ctx)
     end)
+  end
+
+  defp memory(ctx) do
+    case Memory.get(ctx.agent.id) do
+      "" -> {:ok, "Your memory is empty. Write to it with canopy_memory_write."}
+      body -> {:ok, body}
+    end
+  end
+
+  # The memory vault is on: memory is notes, so this is the index of yours.
+  defp vault(ctx) do
+    Canopy.Vault.sweep([{:agent, ctx.agent.id}])
+    index = Canopy.Vault.Prompt.block({:agent, ctx.agent.id}, "mine", "Your memory")
+
+    {:ok,
+     index <>
+       "\n\nThis tool is deprecated: search your notes with canopy_memory_search, open one with canopy_memory_get, write with canopy_memory_note_write."}
   end
 end

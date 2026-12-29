@@ -42,6 +42,8 @@ defmodule Canopy.Codex.Command do
     * `:config_dir` — `CODEX_HOME`, only when set
     * `:shell_exclude` — the user's own `shell_environment_policy.exclude`
     * `:mcp_tool_timeout_ms` — how long a Canopy tool call may block
+    * `:disabled_tools` — Canopy tools this turn's agent doesn't see (the
+      memory tools the vault's state hides); none when empty
     * `:extra_env` — `[{"KEY", "value"}]`, appended last (tests point the fake at a script)
   """
   @spec build(keyword()) :: t()
@@ -70,7 +72,11 @@ defmodule Canopy.Codex.Command do
             config("mcp_servers.#{canopy}.bearer_token_env_var", @token_var) ++
             config("mcp_servers.#{canopy}.default_tools_approval_mode", "approve") ++
             config("mcp_servers.#{canopy}.tool_timeout_sec", timeout) ++
-            config("mcp_servers.#{canopy}.startup_timeout_sec", 20)
+            config("mcp_servers.#{canopy}.startup_timeout_sec", 20) ++
+            case List.wrap(opts[:disabled_tools]) do
+              [] -> []
+              tools -> config("mcp_servers.#{canopy}.disabled_tools", tools)
+            end
 
         _ ->
           []

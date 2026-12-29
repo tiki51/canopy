@@ -1,8 +1,8 @@
 defmodule CanopyWeb.SearchLive do
   @moduledoc """
   Search across every channel: messages, finished turns (the commands an
-  agent ran, the files it changed, what it concluded) and shared files, in
-  one ranked list from `Canopy.Search`.
+  agent ran, the files it changed, what it concluded), shared files and
+  vault notes (the Memory tab), in one ranked list from `Canopy.Search`.
 
   Everything lives in the URL (`q`, `kind`, `channel`, `agent`, `date` with
   `from`/`to`, `archived=1`, `sort=newest`; defaults are left out), so a
@@ -25,8 +25,10 @@ defmodule CanopyWeb.SearchLive do
 
   @page 30
   @kinds [{nil, "All"}, {"message", "Messages"}, {"turn", "Turns"}, {"document", "Files"}]
+  # the Memory tab, while the experimental vault is on (Settings → Memory)
+  @memory_kind {"memory", "Memory"}
   @dates ~w(today 7d 30d custom)
-  @empty %{"message" => 0, "turn" => 0, "document" => 0}
+  @empty %{"message" => 0, "turn" => 0, "document" => 0, "memory" => 0}
 
   @impl true
   def mount(_params, _session, socket) do
@@ -37,8 +39,9 @@ defmodule CanopyWeb.SearchLive do
      |> assign(:page_title, "Search")
      |> assign(:all_agents, agents)
      |> assign(:names, Map.new(agents, &{&1.id, &1.name}))
+     |> assign(:note_labels, CanopyWeb.MemoryComponents.labels())
      |> assign(:user, Canopy.Users.local())
-     |> assign(:kinds, @kinds)
+     |> assign(:kinds, kinds(socket.assigns.memory_vault?))
      |> assign(:counts, @empty)
      |> assign(:total, 0)
      |> assign(:shown, 0)
@@ -49,20 +52,39 @@ defmodule CanopyWeb.SearchLive do
 
   @impl true
   def handle_params(params, _uri, socket) do
-    state = parse(params)
+    state = parse(params, socket.assigns.memory_vault?)
 
     {:noreply,
      socket
+     |> assign(:params, params)
      |> assign(:state, state)
      |> assign(:query_form, to_form(%{"q" => state.q}, id: "search-form"))
      |> assign(:filters, filters_form(state))
      |> run(0)}
   end
 
+  @impl true
+  # The vault switched on or off (Settings → Memory): the Memory tab comes or
+  # goes, and an open Memory tab falls back to All. Switched on, the URL is
+  # read again, so a `?kind=memory` ignored while it was off opens that tab.
+  def handle_info({:memory_vault, on?}, socket) do
+    socket = assign(socket, :kinds, kinds(on?))
+    state = socket.assigns.state
+
+    if not on? and state.kind == "memory",
+      do: {:noreply, push_patch(socket, to: search_path(state, %{kind: nil}))},
+      else: {:noreply, socket |> assign(:state, parse(socket.assigns.params, on?)) |> run(0)}
+  end
+
+  def handle_info(_message, socket), do: {:noreply, socket}
+
   # -- URL state -----------------------------------------------------------------
 
   # Unknown values are dropped, never turned into atoms.
-  defp parse(params) do
+  defp kinds(true), do: @kinds ++ [@memory_kind]
+  defp kinds(_off), do: @kinds
+
+  defp parse(params, vault?) do
     # "assistant" stands for every assistant chat (the filter lists them as one)
     channel =
       case params["channel"] do
@@ -78,7 +100,7 @@ defmodule CanopyWeb.SearchLive do
 
     %{
       q: params |> Map.get("q", "") |> to_string(),
-      kind: if(params["kind"] in ~w(message turn document), do: params["kind"]),
+      kind: if(params["kind"] in kind_params(vault?), do: params["kind"]),
       channel: channel_param(channel),
       channel_archived?: is_struct(channel) and Channels.archived?(channel),
       agent: if(agent == "me" or (is_binary(agent) and Agents.get(agent)), do: agent),
@@ -89,6 +111,8 @@ defmodule CanopyWeb.SearchLive do
       sort: if(params["sort"] == "newest", do: "newest", else: "best")
     }
   end
+
+  defp kind_params(vault?), do: for({kind, _} <- kinds(vault?), kind, do: kind)
 
   defp channel_param(:assistant), do: "assistant"
   defp channel_param(%{id: id}), do: id
@@ -147,9 +171,14 @@ defmodule CanopyWeb.SearchLive do
 
     %{results: results, counts: counts, total: total} =
       Search.search(state.q,
-        sources: state.kind && [state.kind],
-        channel_ids: if(state.channel not in [nil, "assistant"], do: [state.channel]),
-        channel_kinds: if(state.channel == "assistant", do: ["pa"]),
+        sources:
+          if(state.kind, do: [state.kind], else: kind_params(socket.assigns.memory_vault?)),
+        # notes have no channel: the Memory tab drops the channel filter
+        channel_ids:
+          if(state.channel not in [nil, "assistant"] and state.kind != "memory",
+            do: [state.channel]
+          ),
+        channel_kinds: if(state.channel == "assistant" and state.kind != "memory", do: ["pa"]),
         agent: if(state.agent == "me", do: :user, else: state.agent),
         from: date_range(state) |> elem(0),
         to: date_range(state) |> elem(1),
@@ -164,7 +193,7 @@ defmodule CanopyWeb.SearchLive do
     shown = offset + length(results)
 
     socket
-    |> assign(:counts, counts)
+    |> assign(:counts, Map.take(counts, kind_params(socket.assigns.memory_vault?)))
     |> assign(:total, total)
     |> assign(:shown, shown)
     |> assign(:as_of, DateTime.utc_now())
@@ -265,7 +294,8 @@ defmodule CanopyWeb.SearchLive do
 
   @doc """
   Where a result opens: a channel message at its row (`?msg=`), a thread
-  reply in its thread, a turn in the activity panel, a file itself.
+  reply in its thread, a turn in the activity panel, a file itself, a vault
+  note on the Memory page.
   """
   def result_link(%{source: "message", record: %{thread_id: root_id} = message})
       when is_binary(root_id),
@@ -278,6 +308,8 @@ defmodule CanopyWeb.SearchLive do
     do: ChannelLive.activity_path(event.channel_id, event.id)
 
   def result_link(%{source: "document", record: document}), do: Documents.url_path(document)
+
+  def result_link(%{source: "memory", record: note}), do: CanopyWeb.MemoryLive.link_to(note)
 
   @doc """
   A snippet as safe HTML, on one line: Markdown stripped (unless
@@ -415,7 +447,11 @@ defmodule CanopyWeb.SearchLive do
               id="search-input"
               name="q"
               value={@query_form[:q].value}
-              placeholder="Search messages, turns and files"
+              placeholder={
+                if @memory_vault?,
+                  do: "Search messages, turns, files and notes",
+                  else: "Search messages, turns and files"
+              }
               autocomplete="off"
               spellcheck="false"
               phx-debounce="250"
@@ -487,7 +523,7 @@ defmodule CanopyWeb.SearchLive do
               phx-change="filter"
               class="flex flex-wrap items-end gap-x-3 gap-y-1 rounded-xl border border-base-300 bg-base-200 px-3 pt-2"
             >
-              <div class="w-full sm:w-52">
+              <div :if={@state.kind != "memory"} class="w-full sm:w-52">
                 <.input
                   field={@filters[:channel]}
                   type="select"
@@ -501,8 +537,8 @@ defmodule CanopyWeb.SearchLive do
                 <.input
                   field={@filters[:agent]}
                   type="select"
-                  label="From"
-                  prompt="Anyone"
+                  label={if @state.kind == "memory", do: "In the vault of", else: "From"}
+                  prompt={if @state.kind == "memory", do: "Any vault", else: "Anyone"}
                   options={agent_options(@all_agents)}
                   class="select select-sm w-full"
                 />
@@ -614,7 +650,12 @@ defmodule CanopyWeb.SearchLive do
             aria-label="Results"
           >
             <li :for={{id, result} <- @streams.results} id={id} class="group relative">
-              <.result result={result} names={@names} user_name={@user.display_name} />
+              <.result
+                result={result}
+                names={@names}
+                user_name={@user.display_name}
+                note_labels={@note_labels}
+              />
             </li>
           </ul>
 
@@ -663,6 +704,33 @@ defmodule CanopyWeb.SearchLive do
   attr :result, :map, required: true
   attr :names, :map, required: true
   attr :user_name, :string, required: true
+  attr :note_labels, :map, default: %{}
+
+  # A vault note: its title, its vault, and a superseded badge (superseded
+  # notes stay in cross-source search).
+  defp result(%{result: %{source: "memory"}} = assigns) do
+    ~H"""
+    <.link
+      navigate={result_link(@result)}
+      id={"result-#{@result.ref_id}"}
+      role="option"
+      class="search-result flex flex-col gap-1 px-4 py-3 transition hover:bg-base-300/50 aria-selected:bg-primary/10"
+    >
+      <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-sm">
+        <.icon name="hero-light-bulb-mini" class="size-4 shrink-0 text-base-content/50" />
+        <span class="min-w-0 truncate font-semibold">{@result.record.title}</span>
+        <span class="text-xs text-base-content/60">
+          {CanopyWeb.MemoryComponents.scope_label(@result.record.scope, @note_labels)}
+        </span>
+        <span :if={@result.record.superseded_by} class="badge badge-xs badge-ghost">superseded</span>
+        <.ago at={@result.inserted_at} />
+      </div>
+      <p class="line-clamp-2 text-sm text-base-content/75 [&_mark]:rounded-sm [&_mark]:bg-warning/30 [&_mark]:px-0.5 [&_mark]:text-base-content [&_code]:rounded [&_code]:bg-base-300/60 [&_code]:px-1 [&_code]:font-mono [&_code]:text-[0.9em]">
+        {snippet(@result.snippet)}
+      </p>
+    </.link>
+    """
+  end
 
   defp result(%{result: %{source: "document"}} = assigns) do
     ~H"""

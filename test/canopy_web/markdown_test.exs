@@ -196,4 +196,100 @@ defmodule CanopyWeb.MarkdownTest do
       refute html =~ "l-function"
     end
   end
+
+  describe "[[note]] chips" do
+    # A stand-in for Canopy.Vault.resolve/2: it records what it was asked.
+    defp resolver(notes) do
+      fn target ->
+        send(self(), {:resolved, target})
+
+        case Map.fetch(notes, target) do
+          {:ok, {scope, slug, title}} ->
+            {:ok, %{scope: scope, slug: slug, title: title, description: nil, exists?: true}}
+
+          :error ->
+            :error
+        end
+      end
+    end
+
+    @notes %{
+      "e2e-gotchas" => {:team, "e2e-gotchas", "E2E gotchas"},
+      "repos/canopy/test-lock" => {{:repo, "rep_1"}, "test-lock", "The test lock"},
+      "a & b" => {:team, "a-b", "A and B"},
+      "xss" => {:team, "xss", "<img src=x onerror=alert(1)>"},
+      "steven's prefs" => {{:agent, "agt_1"}, "stevens-prefs", "Steven's prefs"}
+    }
+
+    test "MDEx leaves [[x]] as literal text" do
+      assert Markdown.to_html("see [[e2e-gotchas]]") =~ "see [[e2e-gotchas]]"
+    end
+
+    test "a known note becomes a chip with its title; a missing one is dashed" do
+      html = Markdown.to_html("see [[e2e-gotchas]] and [[nope]]", notes: resolver(@notes))
+
+      assert html =~
+               ~s(<a href="/memory?vault=team&amp;note=e2e-gotchas" data-phx-link="redirect" data-phx-link-state="push" class="note-chip)
+
+      assert html =~ ">E2E gotchas</a>"
+      assert html =~ ~s(title="No note [[nope]]">nope</span>)
+      assert html =~ "border-dashed"
+    end
+
+    test "path form, a heading and an alias" do
+      html =
+        Markdown.to_html("[[repos/canopy/test-lock#Who holds it|the lock]]",
+          notes: resolver(@notes)
+        )
+
+      assert_received {:resolved, "repos/canopy/test-lock"}
+      assert html =~ ~s(href="/memory?vault=repo%3Arep_1&amp;note=test-lock#doc-who-holds-it")
+      assert html =~ ">the lock</a>"
+    end
+
+    test "inside code or a link it stays text" do
+      html =
+        Markdown.to_html("`[[e2e-gotchas]]` and [x [[e2e-gotchas]]](https://example.com)",
+          notes: resolver(@notes)
+        )
+
+      refute html =~ "note-chip"
+      refute_received {:resolved, _}
+    end
+
+    test "a title is escaped, and a target with & or ' resolves as typed" do
+      html = Markdown.to_html("[[xss]] [[a & b]] [[steven's prefs]]", notes: resolver(@notes))
+
+      refute html =~ "<img"
+      assert html =~ "&lt;img src=x onerror=alert(1)&gt;</a>"
+      assert_received {:resolved, "a & b"}
+      assert html =~ ">A and B</a>"
+      assert_received {:resolved, "steven's prefs"}
+      assert html =~ "Steven&#39;s prefs</a>"
+    end
+
+    test "an alias is escaped too" do
+      html = Markdown.to_html("[[e2e-gotchas|<b>bold</b>]]", notes: resolver(@notes))
+      refute html =~ "<b>"
+      assert html =~ "&lt;b&gt;bold&lt;/b&gt;</a>"
+    end
+
+    test "without a resolver, or without [[, nothing is resolved" do
+      assert Markdown.to_html("[[e2e-gotchas]]") =~ "[[e2e-gotchas]]"
+      Markdown.to_html("no links here", notes: resolver(@notes))
+      refute_received {:resolved, _}
+    end
+
+    test "document_html renders chips, and a missing link offers to create the note" do
+      html =
+        Markdown.document_html("# Notes\n\nsee [[e2e-gotchas]] and [[new idea]]",
+          notes: resolver(@notes),
+          note_missing: :new
+        )
+
+      assert html =~ ">E2E gotchas</a>"
+      assert html =~ ~s(href="/memory?new=1&amp;title=new+idea")
+      assert html =~ "No note [[new idea]] yet: create it"
+    end
+  end
 end

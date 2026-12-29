@@ -344,6 +344,42 @@ learned = fn days -> now |> DateTime.to_date() |> Date.add(-days) |> Date.to_iso
   - Priya signs off design choices herself; post the options and wait for her pick.
   """)
 
+# With the memory vault on (CANOPY_MEMORY_VAULT=1), each agent's memory is
+# also notes in the vault, written as the agent.
+remember = fn agent, notes ->
+  for {slug, title, body} <- notes, Canopy.Vault.enabled?() do
+    {:ok, _} =
+      Canopy.Vault.write({:agent, agent.id}, slug, %{title: title, body: body},
+        mode: :create,
+        author: {:agent, agent.id}
+      )
+  end
+end
+
+# @frontend adds "Reports use the shared DataTable component" during the run.
+remember.(frontend, [
+  {"web-stack", "web/ is React 19 + Vite", "Run `npm test` from `web/` before reporting."},
+  {"ui-screenshots", "Priya wants a screenshot of every UI change",
+   "Put it in the PR description."}
+])
+
+remember.(backend, [
+  {"reports-api", "acme-reports serves its API with Flask",
+   "Report SQL lives in `acme/reports/store.py` and runs read-only."},
+  {"small-prs", "Priya prefers small PRs",
+   "One behaviour change per PR, tests in the same change."}
+])
+
+remember.(designer, [
+  {"component-kit", "Mock new UI from the shared component kit",
+   "The web app's buttons and menus come from `web/src/components`; don't draw them from scratch."}
+])
+
+remember.(pm, [
+  {"design-signoff", "Priya signs off design choices herself",
+   "Post the options and wait for her pick."}
+])
+
 # -- Two quiet channels for the sidebar --------------------------------------------------
 
 stamp = fn channel_id, t ->
@@ -420,7 +456,8 @@ stamp.(dashboard.id, before.(2, 31))
     channel_id: dashboard.id,
     agent_id: researcher.id,
     created_by_agent_id: researcher.id,
-    instruction: "Post the dashboard's p95 load time for the last 24 hours and flag any change over 20%",
+    instruction:
+      "Post the dashboard's p95 load time for the last 24 hours and flag any change over 20%",
     when: "0 9 * * 1-5"
   })
 
@@ -429,7 +466,8 @@ stamp.(dashboard.id, before.(2, 31))
     channel_id: dashboard.id,
     agent_id: frontend.id,
     created_by_agent_id: frontend.id,
-    instruction: "Read the failed run's log; if the dashboard tests broke, fix them and post what failed",
+    instruction:
+      "Read the failed run's log; if the dashboard tests broke, fix them and post what failed",
     cron: "*/5 * * * *",
     next_run_at: DateTime.add(DateTime.utc_now(), 3600, :second),
     check: %{"source" => "ci_failures", "repo" => "acme/acme-reports", "branch" => "main"},

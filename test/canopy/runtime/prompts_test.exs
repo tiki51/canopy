@@ -78,6 +78,30 @@ defmodule Canopy.Runtime.PromptsTest do
     refute text =~ "{{"
   end
 
+  test "with the memory vault on, the memory and notes paragraphs say how notes work" do
+    agent = %{name: "backend", display_name: "Backend", role: nil, system_prompt: nil}
+    repo = %{id: "r1", path: "/repo"}
+    off = Prompts.system(agent, %{name: "payments"}, repo)
+    assert off =~ "replace the whole thing with a pruned version"
+    refute off =~ "canopy_memory_search"
+
+    Canopy.VaultHelpers.vault()
+    on = Prompts.system(agent, %{name: "payments"}, repo)
+    assert on =~ "Your memory is a set of small notes"
+    assert on =~ "Find notes with `canopy_memory_search`"
+    assert on =~ "This repository's memory (repo) is empty so far."
+    assert on =~ ~s(scope: "repo")
+    refute on =~ "NOTES.md"
+    refute on =~ "{{"
+
+    # a custom preamble that kept the shipped paragraph gets it swapped too
+    Canopy.Settings.update(%{collaboration_prompt: "Mine.\n\n" <> Prompts.default_preamble()})
+    assert Prompts.system(agent, %{name: "payments"}, repo) =~ "Mine.\n\nYou are Backend"
+
+    assert Prompts.system(agent, %{name: "payments"}, repo) =~
+             "Your memory is a set of small notes"
+  end
+
   test "system prompt works without a role prompt" do
     agent = %{name: "x", display_name: nil, role: nil, system_prompt: nil}
     text = Prompts.system(agent, %{name: "c"}, %{id: "r", path: "/r"})
@@ -376,7 +400,16 @@ defmodule Canopy.Runtime.PromptsTest do
           owner_agent_id: agent.id
         })
 
-      {:ok, _} = Canopy.Notes.put(repository.path, "Run tests with mix test.")
+      Canopy.VaultHelpers.vault()
+
+      {:ok, _} =
+        Canopy.Vault.write(
+          {:repo, repository.id},
+          "run-tests",
+          %{body: "x", description: "Run tests with mix test."},
+          mode: :create
+        )
+
       %{repository: repository, agent: agent, channel: channel}
     end
 
@@ -499,13 +532,21 @@ defmodule Canopy.Runtime.PromptsTest do
         system_prompt: nil
       })
 
+    Canopy.VaultHelpers.vault()
     text = Prompts.system(agent, %{name: "c"}, %{id: "r", path: "/r"})
-    assert text =~ "Your memory across repositories is empty so far."
+    assert text =~ "Your memory (mine) is empty so far."
 
-    {:ok, _} = Canopy.Memory.put(agent.id, "## 2026-09-10\n- the worker is payments.py")
+    {:ok, _} =
+      Canopy.Vault.write(
+        {:agent, agent.id},
+        "worker",
+        %{description: "the worker is payments.py"},
+        mode: :create
+      )
+
     text = Prompts.system(agent, %{name: "c"}, %{id: "r", path: "/r"})
-    assert text =~ "the worker is payments.py"
-    assert text =~ "canopy_memory_write"
+    assert text =~ "[[worker]] the worker is payments.py"
+    assert text =~ "canopy_memory_note_write"
   end
 
   test "scheduled prompts tell the agent not to poll for a human" do

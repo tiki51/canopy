@@ -179,6 +179,14 @@ defmodule CanopyWeb.Layouts do
             active={@current_path == "/files"}
           />
           <.rail_link
+            :if={@palette[:memory_vault] == true}
+            id="rail-memory"
+            navigate={~p"/memory"}
+            icon="hero-light-bulb"
+            title="Memory"
+            active={@current_path == "/memory"}
+          />
+          <.rail_link
             navigate={~p"/costs"}
             icon="hero-banknotes"
             title="Costs"
@@ -396,6 +404,7 @@ defmodule CanopyWeb.Layouts do
             current_repository_id: @current_repository_id,
             current_path: @current_path,
             paused: @engine_pauses != [],
+            memory_vault: @palette[:memory_vault] == true,
             sections: CanopyWeb.CommandPalette.sections(@repositories, @current_repository_id)
           })
         }

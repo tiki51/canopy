@@ -468,7 +468,9 @@ defmodule Canopy.Engine.ClaudeCode do
           permission_prompt_tool: @permission_tool,
           permission_mode: Map.get(agent, :permission_mode) || "default",
           allowed_tools: allowed_tools(agent) ++ Prompts.always_list(sid),
-          disallowed_tools: disallowed_tools(agent, opts[:restrict]),
+          disallowed_tools:
+            disallowed_tools(agent, opts[:restrict]) ++
+              Enum.map(Canopy.MCP.Server.hidden_memory_tools(), &"mcp__canopy__#{&1}"),
           max_budget_usd: settings.claude_max_budget_usd,
           config_dir: config_dir,
           mcp_tool_timeout_ms: config(:mcp_tool_timeout_ms, @default_mcp_tool_timeout_ms),

@@ -10,7 +10,9 @@ defmodule CanopyWeb.Nav do
   in progress, per channel), `:palette` (teams and enabled playbooks, for the command
   palette), `:engine_pauses` (`Canopy.EnginePauses.list/0`, for the banner),
   `:current_path`,
-  `:current_channel_id` and `:current_repository_id` (nil outside a channel). Screens that create or
+  `:current_channel_id` and `:current_repository_id` (nil outside a channel), and
+  `:memory_vault?` (`Canopy.Vault.enabled?/0`, the experimental switch in
+  Settings → Memory; it follows `{:memory_vault, on?}`). Screens that create or
   change repositories, channels, or agents should call `refresh_nav/1` after
   writing so the sidebar updates without a reload.
 
@@ -34,7 +36,8 @@ defmodule CanopyWeb.Nav do
   info flash, so what is behind it shows what was chosen.
 
   It also answers the command palette's server questions on every page:
-  `cmdk:files` (a filename search), `cmdk:pa` (the assistant's chats, by title
+  `cmdk:files` (a filename search), `cmdk:notes` (vault notes by title),
+  `cmdk:pa` (the assistant's chats, by title
   or text), `cmdk:stop` (`/stop` in a channel you are
   not in) and `cmdk:notify` (the desktop notifications switch was flipped: a
   flash says so); see `CanopyWeb.CommandPalette`.
@@ -76,6 +79,14 @@ defmodule CanopyWeb.Nav do
     Users
   }
 
+  # The pages whose own handle_info hears the memory vault switched on or off.
+  @memory_vault_views [
+    CanopyWeb.MemoryLive,
+    CanopyWeb.AgentsLive,
+    CanopyWeb.SearchLive,
+    CanopyWeb.SettingsLive
+  ]
+
   def on_mount(:default, params, _session, socket) do
     if connected?(socket) do
       Channels.subscribe()
@@ -88,6 +99,7 @@ defmodule CanopyWeb.Nav do
       Playbooks.subscribe()
       Runtime.subscribe_activity()
       Environment.subscribe()
+      Canopy.Vault.subscribe_enabled()
     end
 
     case deleted_by_reset(socket.view, params) do
@@ -175,6 +187,7 @@ defmodule CanopyWeb.Nav do
   @doc "Reloads repositories, channels, and agents for the sidebar."
   def refresh_nav(socket) do
     socket
+    |> assign(:memory_vault?, Canopy.Vault.enabled?())
     |> assign(:repositories, Repositories.list_with_channels())
     |> assign(:dms, Channels.list_dms())
     |> assign(:agents, Agents.list_active())
@@ -187,8 +200,10 @@ defmodule CanopyWeb.Nav do
 
   # What the command palette lists beyond the sidebar: teams (as `@` rows) and
   # the enabled playbooks (as "Start playbook" commands). Names and ids only.
+  # It also carries the vault switch, which the layout's rail reads too.
   defp refresh_palette(socket) do
     assign(socket, :palette, %{
+      memory_vault: socket.assigns.memory_vault?,
       teams: Enum.map(Teams.list(), &%{id: &1.id, name: &1.name}),
       playbooks: Enum.map(Playbooks.list(enabled: true), &%{id: &1.id, name: &1.name})
     })
@@ -264,6 +279,32 @@ defmodule CanopyWeb.Nav do
       end
 
     {:halt, %{files: files, seq: params["seq"]}, socket}
+  end
+
+  # The palette's vault notes: up to six whose title or name starts with the
+  # query (`Canopy.Vault.complete/2`), echoing `seq` as `cmdk:files` does.
+  defp handle_event("cmdk:notes", params, socket) do
+    q = String.trim(to_string(params["q"]))
+
+    notes =
+      if String.length(q) < 2 or not socket.assigns.memory_vault? do
+        []
+      else
+        labels = CanopyWeb.MemoryComponents.labels()
+
+        q
+        |> Canopy.Vault.complete(scopes: :all, limit: 6)
+        |> Enum.map(fn row ->
+          %{
+            title: row.title,
+            slug: row.slug,
+            scope_label: CanopyWeb.MemoryComponents.scope_label(row.scope, labels),
+            url: CanopyWeb.MemoryLive.note_path(row.scope, row.slug)
+          }
+        end)
+      end
+
+    {:halt, %{notes: notes, seq: params["seq"]}, socket}
   end
 
   # The palette's assistant chats: up to five whose title or text matches
@@ -620,6 +661,14 @@ defmodule CanopyWeb.Nav do
   defp handle_info({:teams, :changed}, socket), do: {:cont, refresh_palette(socket)}
   defp handle_info({:playbooks, :changed}, socket), do: {:cont, refresh_palette(socket)}
 
+  # The memory vault was switched on or off (Settings → Memory): the rail and
+  # the palette follow on every page; the pages that show it react too.
+  defp handle_info({:memory_vault, on?}, %{view: view} = socket)
+       when view in @memory_vault_views,
+       do: {:cont, switch_vault(socket, on?)}
+
+  defp handle_info({:memory_vault, on?}, socket), do: {:halt, switch_vault(socket, on?)}
+
   # Schedule changes update the sidebar counts; the page may also want the event.
   defp handle_info({:schedules, :changed, _channel_id}, socket),
     do: {:cont, assign(socket, :schedule_counts, Schedules.active_counts_by_agent())}
@@ -650,6 +699,9 @@ defmodule CanopyWeb.Nav do
   defp handle_info({:environment, _message}, socket), do: {:halt, socket}
 
   defp handle_info(_message, socket), do: {:cont, socket}
+
+  defp switch_vault(socket, on?),
+    do: socket |> assign(:memory_vault?, on?) |> refresh_palette()
 
   # The page as it is, minus `?setup=`, so a reload doesn't open setup again.
   defp without_setup(socket) do

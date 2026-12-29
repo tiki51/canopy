@@ -85,7 +85,10 @@ defmodule Canopy.Engine.OpenCode do
       parts: [%{type: "text", text: text} | parts],
       agent: agent.opencode_agent || "build",
       system: system,
-      tools: tools(agent, Map.get(prompt, :restrict))
+      tools:
+        agent
+        |> tools(Map.get(prompt, :restrict))
+        |> Map.merge(Map.new(Canopy.MCP.Server.hidden_memory_tools(), &{"canopy_#{&1}", false}))
     }
 
     # The profile's model (main: the agent's own, else Canopy's OpenCode

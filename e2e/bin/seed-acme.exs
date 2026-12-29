@@ -302,6 +302,34 @@ learned = fn days -> now |> DateTime.to_date() |> Date.add(-days) |> Date.to_iso
   - Priya wants file and line references in findings.
   """)
 
+# With the memory vault on (CANOPY_MEMORY_VAULT=1), each agent's memory is
+# also notes in the vault, written as the agent.
+remember = fn agent, notes ->
+  for {slug, title, body} <- notes, Canopy.Vault.enabled?() do
+    {:ok, _} =
+      Canopy.Vault.write({:agent, agent.id}, slug, %{title: title, body: body},
+        mode: :create,
+        author: {:agent, agent.id}
+      )
+  end
+end
+
+remember.(backend, [
+  {"idempotent-charges", "Charges are idempotent per invoice",
+   "Call `invoices.claim_charge` before `gateway.charge`."},
+  {"small-prs", "Priya prefers small PRs",
+   "One behaviour change per PR, tests in the same change."},
+  {"acme-billing-ops", "acme-billing runs on Postgres 16",
+   "The retry worker deploys with `make deploy-worker`. Failed charges land in the `failed_charges` table; the worker drains it every minute."}
+])
+
+remember.(researcher, [
+  {"payment-gateway-path", "Every gateway call goes through enqueue_charge",
+   "In acme-billing every path to the payment gateway goes through `payments.enqueue_charge`."},
+  {"file-line-refs", "Priya wants file and line references",
+   "Findings cite `path:line` for every claim."}
+])
+
 # -- Helpers -----------------------------------------------------------------------
 
 # the label a real turn records: the agent's own model or its engine's default

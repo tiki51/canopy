@@ -68,10 +68,77 @@ defmodule Canopy.Agents do
   end
 
   def update(%Agent{} = agent, attrs) do
-    agent
-    |> Agent.changeset(attrs)
-    |> Repo.update()
-    |> tap_changed()
+    changeset = Agent.changeset(agent, attrs)
+    new_name = changeset.valid? && Ecto.Changeset.get_change(changeset, :name)
+
+    # On, the vault's rules apply (a clashing folder refuses the rename). Off,
+    # the folder moves when it's there and can, so a rename is never refused
+    # over a vault that isn't in use, and the notes are still the agent's at
+    # the next turn-on.
+    if new_name &&
+         (Canopy.Vault.enabled?() or Canopy.Vault.agent_folder_movable?(agent.name, new_name)) do
+      # one vault lock around the folder move, the row and any undo, so no
+      # write in between recreates `agents/<old>/`
+      Canopy.Vault.with_lock(fn -> rename(changeset, agent.name, new_name) end)
+    else
+      result = changeset |> Repo.update() |> tap_changed()
+
+      if new_name && match?({:ok, _}, result),
+        do: Canopy.Vault.warn_agent_folder_left(agent.name, new_name)
+
+      result
+    end
+  end
+
+  # A rename moves the agent's notes folder first (`agents/<name>/` in the
+  # vault), and moves it back if the row then fails to update.
+  defp rename(changeset, old, new) do
+    with :ok <- move_notes(changeset, old, new) do
+      result =
+        try do
+          Repo.update(changeset)
+        rescue
+          e ->
+            Canopy.Vault.undo_rename_agent_folder(old, new)
+            reraise e, __STACKTRACE__
+        end
+
+      case result do
+        {:ok, _} = ok ->
+          tap_changed(ok)
+
+        {:error, _} = error ->
+          Canopy.Vault.undo_rename_agent_folder(old, new)
+          error
+      end
+    end
+  end
+
+  defp move_notes(_changeset, _old, new) when new in [nil, false], do: :ok
+
+  defp move_notes(changeset, old, new) do
+    case Canopy.Vault.rename_agent_folder(old, new) do
+      :ok ->
+        :ok
+
+      {:error, :exists} ->
+        {:error,
+         Ecto.Changeset.add_error(
+           changeset,
+           :name,
+           "a notes folder named #{new} already exists in the vault. Move or rename it first."
+         )
+         |> Map.put(:action, :update)}
+
+      {:error, reason} ->
+        {:error,
+         Ecto.Changeset.add_error(
+           changeset,
+           :name,
+           "the agent's notes folder couldn't be moved (#{inspect(reason)})"
+         )
+         |> Map.put(:action, :update)}
+    end
   end
 
   def deactivate(%Agent{kind: "assistant"}), do: {:error, :assistant}

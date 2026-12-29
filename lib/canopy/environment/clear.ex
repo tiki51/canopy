@@ -28,8 +28,8 @@ defmodule Canopy.Environment.Clear do
               search_entries timeline_events turn_activity_details permission_requests
               question_requests signoff_requests lock_claims routing_pauses watch_items engine_pause_agents schedules tasks
               delegations handoffs playbook_steps playbook_runs playbooks documents messages
-              channel_agents agent_memories global_permissions agent_sessions team_members teams
-              channels channel_sections agents)
+              channel_agents agent_memories vault_links vault_notes global_permissions agent_sessions
+              team_members teams channels channel_sections agents)
 
   @doc "The tables a reset keeps."
   def kept_tables, do: @kept

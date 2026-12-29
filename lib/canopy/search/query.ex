@@ -20,10 +20,39 @@ defmodule Canopy.Search.Query do
     * `:prefix_last` — live typing: the last bare term also matches as a
       prefix when it has at least two characters and the text does not end
       in a space (default false)
+    * `:any` — recall: the words are ORed instead of ANDed, common English
+      words are dropped, and at most #{12} distinct words are kept, longest
+      first (default false)
   """
   def to_fts(text, opts \\ [])
 
   def to_fts(text, opts) when is_binary(text) do
+    if Keyword.get(opts, :any, false), do: any_fts(text), else: all_fts(text, opts)
+  end
+
+  def to_fts(_text, _opts), do: ""
+
+  @stopwords ~w(a an and are as at be been but by can could did do does for from had has have
+                he her him his how i if in into is it its just me my no not of on or our she
+                so than that the their them then there these they this to too us was we were
+                what when where which who why will with would you your)
+
+  @any_terms 12
+
+  defp any_fts(text) do
+    ~r/[[:alnum:]_]+/u
+    |> Regex.scan(String.downcase(text))
+    |> Enum.map(&List.first/1)
+    |> Enum.reject(&(&1 in @stopwords or String.length(&1) < 3))
+    |> Enum.uniq()
+    |> Enum.sort_by(&(-String.length(&1)))
+    |> Enum.take(@any_terms)
+    |> Enum.map(&term_to_fts/1)
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.join(" OR ")
+  end
+
+  defp all_fts(text, opts) do
     terms =
       ~r/"[^"]*"\*?|\S+/
       |> Regex.scan(text)
@@ -39,8 +68,6 @@ defmodule Canopy.Search.Query do
     |> Enum.reject(&(&1 == ""))
     |> Enum.join(" ")
   end
-
-  def to_fts(_text, _opts), do: ""
 
   @doc "How many letters and digits `text` has: the page searches from two."
   def searchable_length(text) when is_binary(text),

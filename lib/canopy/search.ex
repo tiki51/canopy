@@ -11,6 +11,8 @@ defmodule Canopy.Search do
 
   import Ecto.Query, warn: false
 
+  require Logger
+
   alias Canopy.Agents.Agent
   alias Canopy.Channels.Channel
   alias Canopy.Documents.{Document, Store}
@@ -40,7 +42,8 @@ defmodule Canopy.Search do
 
   Options:
 
-    * `:sources` — any of `#{inspect(Entry.sources())}` (default all)
+    * `:sources` — any of `#{inspect(Entry.sources())}` (default all; never
+      `"memory"` while the vault is off, `sources/0`)
     * `:channel_ids` — only these channels; a document counts when it came
       from one of them or is attached in one (default nil: every channel)
     * `:channel_kinds` — only channels of these kinds (`["pa"]` for the
@@ -63,22 +66,44 @@ defmodule Canopy.Search do
 
   A result is `%{source, ref_id, channel, channel_kind, agent, user,
   thread_id, inserted_at, rank, snippet, record}`, where `record` is the `%Message{}`,
-  the turn's `%Timeline.Event{}`, or the `%Document{}`.
+  the turn's `%Timeline.Event{}`, the `%Document{}`, or the `%Canopy.Vault.Note{}`.
   """
   def search(text, opts \\ []) do
     fts = Query.to_fts(text, prefix_last: Keyword.get(opts, :prefix_last, false))
 
+    sources = sources()
+
     if fts == "" or Query.searchable_length(text) < Keyword.get(opts, :min_chars, 2) do
-      empty()
+      empty(sources)
     else
-      run(fts, opts)
+      if "memory" in sources, do: sweep_vault()
+      run(fts, sources, opts)
     end
   end
 
-  defp empty, do: %{results: [], counts: Map.new(Entry.sources(), &{&1, 0}), total: 0}
+  @doc """
+  The sources a search covers now: all of them, but no `"memory"` while the
+  memory vault is off (`Canopy.Vault.enabled?/0`). The counts have a key for each.
+  """
+  def sources do
+    if Canopy.Vault.enabled?(), do: Entry.sources(), else: Entry.sources() -- ["memory"]
+  end
 
-  defp run(fts, opts) do
-    sources = Keyword.get(opts, :sources) || Entry.sources()
+  # Memory hits come from the vault's index, which follows the files only
+  # when swept: a note made or edited on disk is found without another page
+  # sweeping first. Throttled per scope, and the counts cover every source,
+  # so it runs whatever `:sources` asks for.
+  defp sweep_vault do
+    dir = Canopy.Vault.dir()
+    Canopy.Vault.Indexer.sweep(dir, Canopy.Vault.Indexer.all_scopes())
+  rescue
+    e -> Logger.warning("search: vault sweep failed: #{Exception.message(e)}")
+  end
+
+  defp empty(all), do: %{results: [], counts: Map.new(all, &{&1, 0}), total: 0}
+
+  defp run(fts, all, opts) do
+    sources = Enum.filter(Keyword.get(opts, :sources) || all, &(&1 in all))
     offset = opts |> Keyword.get(:offset, 0) |> max(0) |> min(@max_rows)
     limit = opts |> Keyword.get(:limit, @default_limit) |> max(1) |> min(@max_rows - offset)
     base = filtered(fts, opts)
@@ -88,7 +113,7 @@ defmodule Canopy.Search do
       |> Repo.all()
       |> Map.new()
 
-    counts = Map.new(Entry.sources(), &{&1, Map.get(found, &1, 0)})
+    counts = Map.new(all, &{&1, Map.get(found, &1, 0)})
     total = sources |> Enum.map(&Map.get(counts, &1, 0)) |> Enum.sum()
 
     results =
@@ -219,7 +244,10 @@ defmodule Canopy.Search do
         records(Message, ids.("message"), [:agent, :user, :documents, :thread]),
         Map.merge(
           records(Event, ids.("turn"), [:agent]),
-          records(Document, ids.("document"), [:agent, :user])
+          Map.merge(
+            records(Document, ids.("document"), [:agent, :user]),
+            notes(ids.("memory"))
+          )
         )
       )
 
@@ -258,11 +286,52 @@ defmodule Canopy.Search do
     |> Map.new(&{&1.id, &1})
   end
 
+  defp notes([]), do: %{}
+
+  defp notes(ids) do
+    dir = Canopy.Vault.dir()
+
+    from(n in Canopy.Vault.Note, where: n.id in ^ids)
+    |> Repo.all()
+    |> Map.new(&{&1.id, Canopy.Vault.Note.hydrate(&1, dir)})
+  end
+
   defp by_id(ids, schema, preloads) do
     case ids |> Enum.reject(&is_nil/1) |> Enum.uniq() do
       [] -> %{}
       ids -> records(schema, ids, preloads)
     end
+  end
+
+  # -- Memory notes --------------------------------------------------------------
+
+  @doc """
+  Indexes a memory note (`Canopy.Vault`), replacing what was indexed for it:
+  `%{id, agent_id, inserted_at, title, body, paths}`.
+  """
+  def index_note(%{id: id} = note) do
+    unindex_note(id)
+
+    {:ok, %Entry{id: rowid}} =
+      Repo.insert(%Entry{
+        source: "memory",
+        ref_id: id,
+        agent_id: note.agent_id,
+        inserted_at: note.inserted_at
+      })
+
+    Repo.query!(
+      "INSERT INTO search_fts(rowid, title, body, paths) VALUES (?, ?, ?, ?)",
+      [rowid, note.title, note.body, note.paths]
+    )
+
+    :ok
+  end
+
+  @doc "Drops a memory note from the index (its FTS row goes with the entry's trigger)."
+  def unindex_note(id) do
+    Repo.delete_all(from e in Entry, where: e.source == "memory" and e.ref_id == ^id)
+    :ok
   end
 
   # -- Documents ---------------------------------------------------------------

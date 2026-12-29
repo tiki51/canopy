@@ -99,7 +99,8 @@ defmodule CanopyWeb.CommandPalette do
 
   @doc """
   Where you are: the open channel and its repository, the path, whether an
-  engine is paused, and the open channel's project sections (`sections/2`), for
+  engine is paused, whether the memory vault is on, and the open channel's
+  project sections (`sections/2`), for
   "Move to section…".
   """
   def context(assigns) do
@@ -108,6 +109,7 @@ defmodule CanopyWeb.CommandPalette do
       repo_id: assigns[:current_repository_id],
       path: assigns[:current_path] || "/",
       paused: assigns[:paused] == true,
+      memory_vault: assigns[:memory_vault] == true,
       sections: assigns[:sections] || []
     }
   end

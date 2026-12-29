@@ -16,6 +16,8 @@ erl_crash.dump
 *.db-wal
 # Shared document bytes, stored next to the database
 *_files/
+# the memory vault next to a dev or e2e database (canopy_dev_vault/), a git repo of its own
+*_vault/
 
 # Assets
 /priv/static/assets/

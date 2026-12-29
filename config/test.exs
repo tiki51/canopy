@@ -15,9 +15,32 @@ config :canopy,
   files_dir:
     Path.expand("../_build/test/tmp/files#{System.get_env("MIX_TEST_PARTITION")}", __DIR__)
 
+# The memory vault (Canopy.Vault): each test that touches it owns a dir of its
+# own under this one (`setup :vault`, Canopy.VaultHelpers); a test that owns
+# none reads an empty vault and may not write. Git, the boot index, the
+# cross-instance lock and migration are off; sweeps aren't throttled.
+config :canopy,
+  vault_dir:
+    Path.expand("../_build/test/tmp/vault#{System.get_env("MIX_TEST_PARTITION")}", __DIR__),
+  vault_dir_guard: Path.expand("../_build/test", __DIR__),
+  vault_owned_writes_only: true,
+  vault_git: false,
+  vault_sweep_ms: 0,
+  vault_boot_index: false,
+  vault_lock: false,
+  vault_migrate: false
+
 # A reset's backup is a stub file under _build: VACUUM INTO can't run inside the
 # sandbox's transaction (Canopy.Environment.Backup has its own unboxed test).
 config :canopy, :environment_backup, Canopy.Environment.FakeBackup
+
+# Settings → Memory's "Reveal in Finder" opens nothing in tests; the stub
+# tells the test process instead.
+config :canopy, :reveal, CanopyWeb.RevealStub
+
+# The Memory page reloads on every vault broadcast instead of coalescing a
+# burst for 150 ms, so a render right after a write sees it.
+config :canopy, :memory_refresh_ms, 0
 
 # Tests index documents themselves (Canopy.Search.Backfill.run/0); the boot task
 # would race the sandbox.

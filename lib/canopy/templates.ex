@@ -11,7 +11,7 @@ defmodule Canopy.Templates do
   an agent's memory only when the user asks.
   """
 
-  alias Canopy.{Frontmatter, Memory, Playbooks, Teams}
+  alias Canopy.{Frontmatter, Playbooks, Teams}
   alias Canopy.Playbooks.Playbook
   alias Canopy.Teams.Team
   alias Canopy.Templates.{AgentTemplate, Bundle, TeamTemplate}
@@ -82,8 +82,14 @@ defmodule Canopy.Templates do
     {"agents/#{agent.name}.md", AgentTemplate.encode(agent, memory: memory_for(agent, opts))}
   end
 
-  defp memory_for(agent, opts),
-    do: if(Keyword.get(opts, :memory), do: Memory.get(agent.id))
+  # the memory document, or with the memory vault on the agent's notes
+  defp memory_for(agent, opts) do
+    cond do
+      not Keyword.get(opts, :memory, false) -> nil
+      Canopy.Vault.enabled?() -> Canopy.Vault.Templates.export(agent.id)
+      true -> Canopy.Memory.get(agent.id)
+    end
+  end
 
   defp readme(team, playbooks) do
     playbook_line =

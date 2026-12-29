@@ -43,6 +43,9 @@ defmodule Canopy.MCP.Server do
   component(Tools.ScheduleCreate, name: "schedule_create")
   component(Tools.SchedulesList, name: "schedules_list")
   component(Tools.ScheduleCancel, name: "schedule_cancel")
+  component(Tools.MemorySearch, name: "memory_search")
+  component(Tools.MemoryGet, name: "memory_get")
+  component(Tools.MemoryNoteWrite, name: "memory_note_write")
   component(Tools.MemoryRead, name: "memory_read")
   component(Tools.MemoryWrite, name: "memory_write")
   component(Tools.NotesRead, name: "notes_read")
@@ -84,11 +87,30 @@ defmodule Canopy.MCP.Server do
   @doc "The tools only the personal assistant may call; hidden from other agents where the engine allows."
   def assistant_only_tools, do: @assistant_only_tools
 
+  @vault_tools ~w(memory_search memory_get memory_note_write)
+  @old_memory_tools ~w(memory_read memory_write notes_read notes_write)
+
+  @doc """
+  The memory vault's own tools, hidden while it's off (`Canopy.Vault.enabled?/0`)
+  where the engine allows; elsewhere they answer that it's off.
+  """
+  def vault_tools, do: @vault_tools
+
+  @doc """
+  The tools the vault replaces, hidden while it's on where the engine allows;
+  elsewhere (Codex, a prompt that names one) they're aliases for its own.
+  """
+  def old_memory_tools, do: @old_memory_tools
+
+  @doc "The memory tools to hide now: the vault's while it's off, the old ones while it's on."
+  def hidden_memory_tools,
+    do: if(Canopy.Vault.enabled?(), do: @old_memory_tools, else: @vault_tools)
+
   @tool_names ~w(
     channels_list channel_get messages_read message_get messages_search message_send thread_reply react
     task_get task_update agents_list delegate_task handoff_task handoff_get
     handoff_accept handoff_reject dm_start pass escalate channel_create channel_add_members
-    channel_remove_members channel_brief_set schedule_create schedules_list schedule_cancel memory_read memory_write
+    channel_remove_members channel_brief_set schedule_create schedules_list schedule_cancel memory_search memory_get memory_note_write memory_read memory_write
     notes_read notes_write
     dm_switch_repository costs_report documents_list document_get document_share permission
     lock_acquire lock_release locks_list

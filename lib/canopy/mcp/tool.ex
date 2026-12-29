@@ -56,6 +56,8 @@ defmodule Canopy.MCP.Tool do
     Tools.PlaybooksList,
     Tools.PlaybookGet,
     Tools.AgentsList,
+    Tools.MemorySearch,
+    Tools.MemoryGet,
     Tools.MemoryRead,
     Tools.NotesRead,
     Tools.LocksList,

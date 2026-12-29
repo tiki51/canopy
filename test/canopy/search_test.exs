@@ -321,6 +321,34 @@ defmodule Canopy.SearchTest do
       assert total == 1
     end
 
+    test "memory is a source only while the memory vault is on" do
+      vault()
+      _ = note_fixture(%{slug: "numbat", body: "A numbat note."})
+      assert %{counts: %{"memory" => 1}, total: 1} = Search.search("numbat")
+      assert "memory" in Search.sources()
+
+      vault_off()
+
+      assert %{results: [], counts: counts, total: 0} =
+               Search.search("numbat", sources: ["memory"])
+
+      refute Map.has_key?(counts, "memory")
+      refute "memory" in Search.sources()
+    end
+
+    test "a note made on disk is found without another page sweeping the vault first" do
+      vault()
+      Application.put_env(:canopy, :vault_sweep_ms, 2_000)
+      on_exit(fn -> Application.put_env(:canopy, :vault_sweep_ms, 0) end)
+
+      path = write_note_file!(:team, "pangolin", "---\ntitle: Pangolin\n---\nMade in Obsidian.\n")
+      File.touch!(path, System.os_time(:second) - 10)
+
+      %{results: [hit], counts: %{"memory" => 1}} = Search.search("pangolin")
+      assert hit.source == "memory"
+      assert hit.record.slug == "pangolin"
+    end
+
     test "a date range includes the whole `to` day in local time", ctx do
       {:ok, today} = Messages.post_user_message(ctx.channel.id, ctx.user.id, "wombat today")
       {:ok, old} = Messages.post_user_message(ctx.channel.id, ctx.user.id, "wombat old")

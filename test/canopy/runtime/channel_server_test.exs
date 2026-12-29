@@ -1613,10 +1613,14 @@ defmodule Canopy.Runtime.ChannelServerTest do
     assert text =~ "Message ID: #{message.id}"
     # short messages ride along in the wake prompt, so no read is needed
     assert text =~ "Message text:\nplease look at the retries"
-    # every Canopy tool, less the personal assistant's
+    # every Canopy tool, less the personal assistant's and (the vault off) the
+    # memory vault's
     assert body.tools ==
              Map.put(
-               Map.new(Canopy.MCP.Server.assistant_only_tools(), &{"canopy_#{&1}", false}),
+               Map.new(
+                 Canopy.MCP.Server.assistant_only_tools() ++ Canopy.MCP.Server.vault_tools(),
+                 &{"canopy_#{&1}", false}
+               ),
                "canopy_*",
                true
              )

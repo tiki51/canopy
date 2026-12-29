@@ -47,6 +47,10 @@ rm -rf "$CODEX_HOME"
 mkdir -p "$CODEX_HOME"
 
 rm -f "$CANOPY_DB" "$CANOPY_DB-shm" "$CANOPY_DB-wal"
+# The memory vault beside it (notes, .git, .trash); pinned here so an
+# inherited CANOPY_VAULT_DIR never points a run at someone's real notes.
+export CANOPY_VAULT_DIR="${CANOPY_DB%.db}_vault"
+rm -rf "$CANOPY_VAULT_DIR"
 # Backups an environment spec's reset left behind when it died before its own
 # cleanup (canopy_e2e.<YYYY-MM-DDTHHMM>[-n].db). Only next to the e2e database:
 # an inherited CANOPY_DB may be someone's real one, with real backups beside it.

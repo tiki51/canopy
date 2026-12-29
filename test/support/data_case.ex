@@ -24,6 +24,7 @@ defmodule Canopy.DataCase do
       import Ecto.Changeset
       import Ecto.Query
       import Canopy.DataCase
+      import Canopy.VaultHelpers
     end
   end
 

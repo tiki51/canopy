@@ -188,6 +188,28 @@ defmodule Canopy.Codex.CommandTest do
                ["CANOPY_MCP_TOKEN", "X", "CANOPY_*"]
     end
 
+    test "the memory tools the vault hides go in disabled_tools; none, no override" do
+      off = Command.args(opts(disabled_tools: Canopy.MCP.Server.vault_tools()))
+
+      assert JSON.decode!(override(off, "mcp_servers.canopy.disabled_tools")) ==
+               ~w(memory_search memory_get memory_note_write)
+
+      on = Command.args(opts(disabled_tools: Canopy.MCP.Server.old_memory_tools()))
+
+      assert JSON.decode!(override(on, "mcp_servers.canopy.disabled_tools")) ==
+               ~w(memory_read memory_write notes_read notes_write)
+
+      assert override(Command.args(opts(disabled_tools: [])), "mcp_servers.canopy.disabled_tools") ==
+               nil
+
+      assert override(Command.args(opts()), "mcp_servers.canopy.disabled_tools") == nil
+
+      refute Enum.any?(
+               Command.args(opts(mcp_url: nil, disabled_tools: ~w(memory_get))),
+               &String.starts_with?(&1, "mcp_servers.")
+             )
+    end
+
     test "without an MCP url, no mcp_servers overrides" do
       args = Command.args(opts(mcp_url: nil))
       refute Enum.any?(args, &String.starts_with?(&1, "mcp_servers."))

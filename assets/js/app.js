@@ -145,10 +145,10 @@ document.addEventListener("keydown", e => {
 })
 
 // Copy buttons: JS.dispatch("canopy:copy", to: "#element", detail: {button: id})
-// copies the element's text; the button's [data-copy-label] says "Copied" for
-// a moment.
+// copies the element's [data-copy], or else its text; the button's
+// [data-copy-label] says "Copied" for a moment.
 window.addEventListener("canopy:copy", e => {
-  const text = e.target.innerText || e.target.textContent || ""
+  const text = e.target.dataset.copy ?? (e.target.innerText || e.target.textContent || "")
   const button = e.detail && e.detail.button && document.getElementById(e.detail.button)
   copyText(text).then(() => {
     const label = button && button.querySelector("[data-copy-label]")

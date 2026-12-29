@@ -25,32 +25,40 @@ defmodule Canopy.MCP.Tools.MemoryWrite do
   @impl true
   def execute(params, frame) do
     Tool.run(params, frame, fn ctx, params ->
-      text = Tool.blank_to_nil(Map.get(params, :text))
-      mode = Tool.blank_to_nil(Map.get(params, :mode)) || "append"
-
-      cond do
-        is_nil(text) and mode != "replace" ->
-          {:error, "text is empty"}
-
-        mode not in ["append", "replace"] ->
-          {:error, "mode must be append or replace"}
-
-        true ->
-          result =
-            if mode == "replace",
-              do: Memory.put(ctx.agent.id, text || ""),
-              else: Memory.append(ctx.agent.id, text)
-
-          case result do
-            {:ok, body} ->
-              done = if mode == "replace", do: "replaced", else: "appended"
-              {:ok, "memory #{done}; it is now #{byte_size(body)} bytes."}
-
-            {:error, :too_large} ->
-              {:error,
-               "memory would exceed #{div(Memory.max_bytes(), 1024)} KB; replace it with a pruned version instead"}
-          end
-      end
+      # the memory vault is on: an alias for canopy_memory_note_write, for
+      # engines that can't hide this tool (Codex) and prompts that name it
+      if Canopy.Vault.enabled?(),
+        do: Canopy.MCP.Tools.MemoryNoteWrite.write(ctx, params, "mine"),
+        else: memory(ctx, params)
     end)
+  end
+
+  defp memory(ctx, params) do
+    text = Tool.blank_to_nil(Map.get(params, :text))
+    mode = Tool.blank_to_nil(Map.get(params, :mode)) || "append"
+
+    cond do
+      is_nil(text) and mode != "replace" ->
+        {:error, "text is empty"}
+
+      mode not in ["append", "replace"] ->
+        {:error, "mode must be append or replace"}
+
+      true ->
+        result =
+          if mode == "replace",
+            do: Memory.put(ctx.agent.id, text || ""),
+            else: Memory.append(ctx.agent.id, text)
+
+        case result do
+          {:ok, body} ->
+            done = if mode == "replace", do: "replaced", else: "appended"
+            {:ok, "memory #{done}; it is now #{byte_size(body)} bytes."}
+
+          {:error, :too_large} ->
+            {:error,
+             "memory would exceed #{div(Memory.max_bytes(), 1024)} KB; replace it with a pruned version instead"}
+        end
+    end
   end
 end

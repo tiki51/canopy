@@ -169,6 +169,28 @@ defmodule CanopyWeb.CommandPaletteLiveTest do
     end
   end
 
+  describe "cmdk:notes" do
+    setup [:vault, :vault_on]
+
+    test "replies with vault notes by title, echoing seq", %{conn: conn} do
+      note = note_fixture(%{slug: "release-flow", title: "Release flow"})
+      _ = note_fixture(%{slug: "other", title: "Something else"})
+
+      {:ok, view, _html} = live(conn, ~p"/threads")
+
+      render_hook(view, "cmdk:notes", %{"q" => " release ", "seq" => 5})
+      url = CanopyWeb.MemoryLive.note_path(note.scope, note.slug)
+
+      assert_reply(view, %{
+        seq: 5,
+        notes: [%{title: "Release flow", slug: "release-flow", scope_label: "team", url: ^url}]
+      })
+
+      render_hook(view, "cmdk:notes", %{"q" => "r", "seq" => 6})
+      assert_reply(view, %{notes: [], seq: 6})
+    end
+  end
+
   describe "cmdk:stop" do
     setup do
       on_exit(&Canopy.PlaybookHelpers.stop_channels/0)
