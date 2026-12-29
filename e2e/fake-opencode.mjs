@@ -289,6 +289,18 @@ On track.
 
 **Did now:** Nothing needed.`;
 
+// A check-in prompt's plan: the roll call's `poke` lines (one poke message
+// each, after the status), and whether a scheduled check-in has nothing to
+// report (no poke, nothing newly stuck: `stuck (reported …)` doesn't count),
+// so it passes.
+function checkInPlan(prompt) {
+  const pokes = [...prompt.matchAll(/^- `([^`]+)` owes (step [^\s:,]+|[^\s:,]+)[^\n]*→ poke$/gm)]
+    .map((m) => ({ name: m[1], item: m[2] }));
+  const tick = /Canopy's scheduled check-in \(every [^)]*\) fired\./.test(prompt);
+  const stuck = /→ stuck$/m.test(prompt);
+  return { pokes, tick, quiet: tick && pokes.length === 0 && !stuck };
+}
+
 const story = new Map(); // sessionID -> {mode: "plan" | "build", phase}
 
 /** The unified diff `edit` would make, as OpenCode puts it in a permission request. */
@@ -566,10 +578,19 @@ async function runTurn(sessionID, text, cwd) {
     return finishTurn(sessionID, messageID, part, "Reacted instead of replying.", 0.0002);
   }
 
-  // Check in (e2e/tests/check-in.spec.ts): the owner posts the canned status.
-  if (/The user pressed Check in\./.test(text)) {
+  // Check in (e2e/tests/check-in.spec.ts), a press or a scheduled tick: the
+  // owner posts the canned status, then pokes whom the roll call says to; a
+  // tick with nothing to report passes.
+  if (/The user pressed Check in\.|Canopy's scheduled check-in \(every/.test(text)) {
+    const plan = checkInPlan(text);
+    if (plan.quiet) {
+      await mcpCall("pass", { canopy_session_id: sessionID, reason: "scheduled check-in: nothing to report" });
+      return finishTurn(sessionID, messageID, part, "Nothing to report.", 0.0002);
+    }
     await sleep(CHECK_IN_DELAY);
     await mcpCall("message_send", { canopy_session_id: sessionID, text: CHECK_IN_STATUS });
+    for (const p of plan.pokes)
+      await mcpCall("message_send", { canopy_session_id: sessionID, text: `@${p.name} ${p.item}: where does it stand?` });
     return finishTurn(sessionID, messageID, part, "Posted the check-in.", 0.0006);
   }
 

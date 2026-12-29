@@ -920,10 +920,13 @@ defmodule Canopy.Runtime.Prompts do
   @check_in_max_bytes 8_000
 
   @doc """
-  The prompt of a check-in turn (the user pressed Check in), from a
-  `Canopy.CheckIn.Snapshot`: the facts, then the status shape and what to do
-  about what is stuck. Kept under about 8 KB: activity lines go first, then
-  the task's description, with a note that it was trimmed.
+  The prompt of a check-in turn (the user pressed Check in, or a scheduled
+  check-in's tick, `by: :cadence`), from a `Canopy.CheckIn.Snapshot`: the
+  facts and the roll call, then the status shape, whom to poke, and what to
+  do about what is stuck. A tick may post nothing (canopy_pass) when there
+  is nobody to poke and nothing newly stuck. Kept under about 8 KB: activity
+  lines go first, then the task's description, with a note that it was
+  trimmed.
   """
   def check_in(snapshot) do
     text = check_in_text(snapshot, false)
@@ -935,10 +938,10 @@ defmodule Canopy.Runtime.Prompts do
     end
   end
 
-  @doc "A check-in's prompt when its snapshot could not be built."
-  def check_in_unavailable do
+  @doc "A check-in's prompt when its snapshot could not be built (`by`, `every` as for the snapshot)."
+  def check_in_unavailable(by \\ :user, every \\ nil) do
     """
-    The user pressed Check in. Post where things stand in this channel, then unstick what is stuck. Start no new scope.
+    #{check_in_opening(by, every)} Post where things stand in this channel, then unstick what is stuck. Start no new scope.
 
     (snapshot unavailable: read the channel with canopy_messages_read and the task with canopy_task_get)
 
@@ -967,14 +970,16 @@ defmodule Canopy.Runtime.Prompts do
 
   defp check_in_text(s, trimmed?) do
     since = if s.since, do: "since the last check-in at #{s.since}", else: "covering the last day"
+    by = Map.get(s, :by, :user)
 
     """
-    The user pressed Check in. Post where things stand in this channel, then unstick what is stuck. Start no new scope.
+    #{check_in_opening(by, Map.get(s, :every))} Post where things stand in this channel, then unstick what is stuck. Start no new scope.
 
     Snapshot from Canopy at #{s.now} (#{since})#{if trimmed?, do: " (trimmed)", else: ""}:
     #{check_in_goal(s.goal)}
     #{check_in_run(s.run)}
     #{check_in_section("Open delegations", s.delegations, &check_in_delegation/1)}
+    #{check_in_roll_call(Map.get(s, :roll_call, []))}
     #{check_in_section("Handoffs waiting", s.handoffs, &check_in_handoff/1)}
     #{check_in_section("Waiting on the user", s.cards, &check_in_card/1)}
     #{check_in_section("Working now", s.working, &"`#{&1.agent}` (#{&1.duration})")}
@@ -989,16 +994,70 @@ defmodule Canopy.Runtime.Prompts do
     - **Stuck:** …
     - **Waiting on you:** …
 
-    **Did now:** what you are doing about each stuck item, or "Nothing needed."
+    **Did now:** whom you poked, whom you left alone and why, and what you are doing about each stuck item, or "Nothing needed."
 
     Then do what Did now says, and only that:
-    - poke a quiet delegate (mention it);
+    - poke: one message that @mentions each agent marked `poke` in the roll call and names the item it owes, e.g. "@frontend dl_123, the caret build: where does it stand?". Poke nobody else, and skip a `poke` you can see is waiting on someone (say so);
+    - put each `stuck` agent under Stuck; for one already reported write "Still stuck (reported 10:44): `name` on `item`";
     - chase a handoff;
     - advance or re-delegate a stalled step;#{if s.held != [], do: "\n- re-send a held item that still matters (mention the agent, or re-delegate);", else: ""}
-    Leave moving work alone. List what waits on the user, but don't ask again. If nothing is stuck, stop after the post.
+    Leave moving work alone. List what waits on the user, but don't ask again. If nothing is stuck, stop after the post.#{check_in_pass_rule(by)}
     #{time_line()}
     """
   end
+
+  defp check_in_opening(:cadence, every),
+    do: "Canopy's scheduled check-in (every #{every || "few minutes"}) fired."
+
+  defp check_in_opening(_by, _every), do: "The user pressed Check in."
+
+  # a tick posts only when the owner acts or something is newly stuck
+  defp check_in_pass_rule(:cadence),
+    do:
+      "\nThis is a scheduled check-in: if you poke nobody and nothing is newly stuck (`stuck (reported …)` doesn't count), post nothing: end with canopy_pass."
+
+  defp check_in_pass_rule(_by), do: ""
+
+  defp check_in_roll_call([]), do: "Roll call (who owes what): nobody owes anything"
+
+  defp check_in_roll_call(entries),
+    do:
+      "Roll call (who owes what):\n" <>
+        Enum.map_join(entries, "\n", &("- " <> roll_call_line(&1)))
+
+  @doc false
+  def roll_call_line(e) do
+    "`#{e.agent}` owes #{roll_call_owes(e.owes)}: #{roll_call_state(e)} → #{roll_call_verdict(e)}"
+  end
+
+  defp roll_call_owes(owes) do
+    Enum.map_join(owes, ", ", fn
+      %{kind: :step, id: id} -> "step #{id}"
+      %{id: id, what: what} when is_binary(what) -> "#{id} \"#{what}\""
+      %{id: id} -> id
+    end)
+  end
+
+  defp roll_call_state(%{verdict: :leave, why: why}), do: why
+
+  defp roll_call_state(e) do
+    idle = if e.quiet_for, do: "idle #{e.quiet_for}", else: "idle, nothing from it yet"
+
+    pokes =
+      case {e.verdict, e.pokes} do
+        {:stuck, n} -> "#{n} pokes unanswered"
+        {_, 0} -> "poked 0 times"
+        {_, 1} -> "poked once, #{e.last_poke} ago"
+        {_, n} -> "poked #{n} times"
+      end
+
+    idle <> ", " <> pokes
+  end
+
+  defp roll_call_verdict(%{verdict: :stuck, reported_at: at}) when is_binary(at),
+    do: "stuck (reported #{at})"
+
+  defp roll_call_verdict(%{verdict: verdict}), do: Atom.to_string(verdict)
 
   defp check_in_goal(%{kind: :task} = t) do
     "Goal: task #{t.id} \"#{t.title}\" (#{t.status})" <>

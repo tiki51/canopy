@@ -756,6 +756,12 @@ defmodule Canopy.Playbooks.Runs do
         changes |> closed_cards() |> Canopy.Assistant.Decisions.card_closed()
         run = get!(id)
         after_change(run)
+
+        # the run ended: the channel's scheduled check-ins stop with it, after
+        # the commit, so the line never comes before a rollback
+        if what in [:completed, :cancelled],
+          do: Canopy.CheckIn.Cadence.stop(run.channel_id, "run_ended")
+
         {:ok, run, what}
 
       {:error, :plan, reason, _} ->

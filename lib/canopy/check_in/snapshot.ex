@@ -25,6 +25,7 @@ defmodule Canopy.CheckIn.Snapshot do
     Users
   }
 
+  alias Canopy.CheckIn.RollCall
   alias Canopy.Playbooks.Runs
   alias Canopy.Schedules.When
   alias Canopy.Timeline.Event
@@ -46,12 +47,18 @@ defmodule Canopy.CheckIn.Snapshot do
     agent_error spend_limit_reached engine_paused
   )
 
+  @doc "The event types a snapshot's activity lists."
+  def activity_types, do: @activity_types
+
   @doc """
   The snapshot of `channel_id`. Options: `:since` (when the previous
   check-in was asked for, nil for none), `:now` (default now), `:working`
   (`[{agent_id, seconds}]`, the turns in flight, which only the channel's
-  server knows), and `:held` (`[%{agent_id, trigger, delegation_ids}]`, the
-  wakes the press dropped by lifting a hold).
+  server knows), `:held` (`[%{agent_id, trigger, delegation_ids}]`, the
+  wakes the press dropped by lifting a hold), `:live` (`%{agent_id =>
+  state}` for the roll call, `Canopy.CheckIn.RollCall`), `:stuck_reported`
+  (from the cadence's `check_state`), and `:by` (`:user`, or `:cadence` with
+  `:every`, a scheduled check-in's tick).
   """
   def build(channel_id, opts \\ []) do
     now = Keyword.get(opts, :now) || DateTime.utc_now()
@@ -73,7 +80,16 @@ defmodule Canopy.CheckIn.Snapshot do
       spend: spend(channel_id),
       activity: Enum.take(activity, -@activity_max),
       activity_left_out: max(length(activity) - @activity_max, 0),
-      turns: turns
+      turns: turns,
+      roll_call:
+        RollCall.build(
+          channel_id,
+          Keyword.get(opts, :live, %{}),
+          now,
+          Keyword.get(opts, :stuck_reported) || %{}
+        ),
+      by: Keyword.get(opts, :by, :user),
+      every: Keyword.get(opts, :every)
     }
   end
 

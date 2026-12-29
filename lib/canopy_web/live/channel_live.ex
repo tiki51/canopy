@@ -35,6 +35,8 @@ defmodule CanopyWeb.ChannelLive do
 
   use CanopyWeb, :live_view
 
+  require Logger
+
   import CanopyWeb.TimelineComponents
   import CanopyWeb.SignoffComponents, only: [signoff_card: 1, asker: 1]
   import CanopyWeb.AttachmentComponents, only: [file_chips: 1, library_picker: 1]
@@ -66,6 +68,7 @@ defmodule CanopyWeb.ChannelLive do
     Users
   }
 
+  alias Canopy.CheckIn.Cadence
   alias Canopy.Engine.Event
   alias Canopy.Playbooks.{Run, Runs}
   alias Canopy.Runtime.{Activity, Commands}
@@ -801,13 +804,19 @@ defmodule CanopyWeb.ChannelLive do
   defp first_view_of_run(socket), do: socket
 
   # The channel's schedules, and how many are active (the header's Details
-  # dot and Details › Automation both show it).
+  # dot and Details › Automation both show it). The check-in cadence is a
+  # schedule too, but it has its own row in Automation, so it's left out of
+  # Scheduled and of the count.
   defp assign_schedules(socket, channel_id) do
-    schedules = Schedules.list_for_channel(channel_id)
+    schedules =
+      channel_id
+      |> Schedules.list_for_channel()
+      |> Enum.reject(&(&1.source == "check_in"))
 
     assign(socket,
       schedules: schedules,
-      schedule_count: Enum.count(schedules, &(&1.status == "active"))
+      schedule_count: Enum.count(schedules, &(&1.status == "active")),
+      check_in_cadence: Cadence.get(channel_id)
     )
   end
 
@@ -2239,6 +2248,46 @@ defmodule CanopyWeb.ChannelLive do
     end
   end
 
+  # The check-in cadence, from the caret menu, Details › Automation and ⌘K.
+  # A pick that changes nothing flashes and makes no call; the assign then
+  # follows the reply (and the {:schedules, :changed, _} broadcast, which
+  # carries the same stored row).
+  def handle_event("set_check_in_cadence", %{"every" => every}, socket) do
+    current = socket.assigns.check_in_cadence
+
+    cond do
+      not Enum.any?(Cadence.intervals(), &(elem(&1, 0) == every)) ->
+        {:noreply, socket}
+
+      every == ((current && current.every) || "off") ->
+        text =
+          if every == "off",
+            do: "Scheduled check-ins are already off.",
+            else: "Already checking in #{every_long(every)}."
+
+        {:noreply, put_flash(socket, :info, text)}
+
+      true ->
+        case Cadence.set(cid(socket), every) do
+          {:ok, cadence} ->
+            {:noreply, assign(socket, :check_in_cadence, cadence)}
+
+          {:error, :invalid} ->
+            Logger.warning("set_check_in_cadence: invalid #{inspect(every)}")
+            {:noreply, socket}
+
+          {:error, reason} when is_atom(reason) ->
+            {:noreply, put_flash(socket, :error, cadence_error(reason))}
+
+          {:error, other} ->
+            Logger.warning("set_check_in_cadence #{inspect(every)}: #{inspect(other)}")
+            {:noreply, put_flash(socket, :error, cadence_error(other))}
+        end
+    end
+  end
+
+  def handle_event("set_check_in_cadence", _params, socket), do: {:noreply, socket}
+
   def handle_event("toggle_activity", _params, socket) do
     compact? = not socket.assigns.compact?
 
@@ -3130,6 +3179,7 @@ defmodule CanopyWeb.ChannelLive do
             stopped?={@stopped?}
             paused?={@paused?}
             check_in_pending?={@check_in_pending?}
+            check_in_cadence={@check_in_cadence}
           />
 
           <.brief_panel
@@ -3464,6 +3514,7 @@ defmodule CanopyWeb.ChannelLive do
           stopped?={@stopped?}
           paused?={@paused?}
           check_in_pending?={@check_in_pending?}
+          check_in_cadence={@check_in_cadence}
           pa_name={Map.get(@names, @pa_id, "pa")}
           added_by={@added_by}
           compact?={@compact?}
@@ -3715,6 +3766,7 @@ defmodule CanopyWeb.ChannelLive do
   attr :stopped?, :boolean, default: false
   attr :paused?, :boolean, default: false
   attr :check_in_pending?, :boolean, default: false
+  attr :check_in_cadence, :map, default: nil
 
   defp channel_header(assigns) do
     %{members: members, agent_statuses: statuses} = assigns
@@ -3889,33 +3941,84 @@ defmodule CanopyWeb.ChannelLive do
             />
             {spend_text(@channel, @spent, @spent_estimated)}
           </button>
-          <%!-- Pending comes only from the runtime (mount and the
-               {:check_in, _} broadcast), and the button stays pressable
-               while it spins: a second press answers "already on its way". --%>
-          <button
-            :if={!@archived?}
-            type="button"
-            id="check-in"
-            data-hdr="rest"
-            class="btn btn-sm btn-ghost gap-1.5 px-2 font-normal"
-            phx-click="check_in"
-            disabled={@check_in_disabled?}
-            title={@check_in_title}
-            aria-label="Check in"
-            aria-busy={to_string(@check_in_pending?)}
+          <%!-- Check in and its cadence caret, one split button. Pending
+               comes only from the runtime (mount and the {:check_in, _}
+               broadcast, a scheduled check-in's too), and Check in stays
+               pressable while it spins: a second press answers "already on
+               its way". The caret opens #check-in-menu (CheckInCadence
+               fills it from these data attributes on each open); it stays
+               enabled at the limit and while held, so Off is always there. --%>
+          <div :if={!@archived?} id="check-in-group" data-hdr="rest" class="flex items-center">
+            <button
+              type="button"
+              id="check-in"
+              class={[
+                "btn btn-sm btn-ghost gap-1.5 font-normal",
+                if(@channel.kind != "pa", do: "rounded-r-none pl-2 pr-1", else: "px-2")
+              ]}
+              phx-click="check_in"
+              disabled={@check_in_disabled?}
+              title={@check_in_title}
+              aria-label="Check in"
+              aria-busy={to_string(@check_in_pending?)}
+            >
+              <.icon
+                :if={!@check_in_pending?}
+                name="hero-signal-mini"
+                class="size-4 text-base-content/60"
+              />
+              <.icon
+                :if={@check_in_pending?}
+                name="hero-arrow-path-mini"
+                class="size-4 text-base-content/60 animate-spin motion-reduce:animate-none"
+              />
+              <span data-hdr-label>Check in</span>
+              <span
+                :if={@check_in_cadence}
+                id="check-in-every"
+                class="tabular-nums text-base-content/55"
+              >
+                <span data-hdr-label>· </span>{@check_in_cadence.every}
+              </span>
+            </button>
+            <button
+              :if={@channel.kind != "pa"}
+              type="button"
+              id="check-in-cadence"
+              phx-hook="CheckInCadence"
+              class={[
+                "btn btn-sm btn-ghost rounded-l-none px-1",
+                @check_in_cadence_disabled? && "btn-disabled"
+              ]}
+              aria-disabled={@check_in_cadence_disabled? && "true"}
+              aria-haspopup="menu"
+              aria-expanded="false"
+              aria-controls="check-in-menu"
+              aria-label={"Check in automatically: " <> cadence_words(@check_in_cadence)}
+              title={
+                if @check_in_cadence_disabled?,
+                  do: @check_in_title,
+                  else: "Check in automatically: " <> cadence_words(@check_in_cadence)
+              }
+              data-every={(@check_in_cadence && @check_in_cadence.every) || "off"}
+              data-intervals={Jason.encode!(Enum.map(Cadence.intervals(), &Tuple.to_list/1))}
+              data-next={@check_in_cadence && "Next at #{next_clock(@check_in_cadence)}."}
+              data-paused={@check_in_pause_text}
+            >
+              <.icon name="hero-chevron-down-mini" class="size-3.5 text-base-content/60" />
+            </button>
+          </div>
+          <%!-- the caret's menu: top layer, so the header can't clip it; outside
+               the group, which HeaderFit may hide, so Details can still open it --%>
+          <div
+            :if={!@archived? and @channel.kind != "pa"}
+            id="check-in-menu"
+            popover="auto"
+            role="menu"
+            phx-update="ignore"
+            class="sidebar-menu check-in-menu"
           >
-            <.icon
-              :if={!@check_in_pending?}
-              name="hero-signal-mini"
-              class="size-4 text-base-content/60"
-            />
-            <.icon
-              :if={@check_in_pending?}
-              name="hero-arrow-path-mini"
-              class="size-4 text-base-content/60 animate-spin motion-reduce:animate-none"
-            />
-            <span data-hdr-label>Check in</span>
-          </button>
+          </div>
           <span
             :if={!@archived?}
             data-hdr-divider
@@ -3969,6 +4072,18 @@ defmodule CanopyWeb.ChannelLive do
           </button>
         </div>
       </div>
+      <%!-- outside the row, which HeaderFit may fold: a cadence change from
+           any source is read out --%>
+      <span
+        :if={!@archived? and @channel.kind != "pa"}
+        id="check-in-cadence-status"
+        role="status"
+        class="sr-only"
+      >
+        {if @check_in_cadence,
+          do: "Checking in " <> every_long(@check_in_cadence.every),
+          else: "Scheduled check-ins off"}
+      </span>
     </header>
     """
   end
@@ -4013,6 +4128,58 @@ defmodule CanopyWeb.ChannelLive do
       </div>
       {render_slot(@inner_block)}
     </section>
+    """
+  end
+
+  attr :cadence, :map, default: nil
+  attr :owner, :any, default: nil
+  attr :pause, :string, default: nil
+  attr :disabled?, :boolean, default: false
+
+  # Details › Automation's check-in cadence: the header caret's twin. Change
+  # (or Set) opens the same menu (CheckInCadence handles data-cadence-trigger),
+  # whose Off sends set_check_in_cadence, never the generic schedule cancel.
+  defp cadence_row(assigns) do
+    ~H"""
+    <div
+      id="details-check-in-cadence"
+      data-section="check-in-cadence"
+      tabindex="-1"
+      class="flex items-center gap-2.5 rounded-md px-2 py-2 text-[13px]"
+    >
+      <.icon name="hero-signal-mini" class="size-4 shrink-0 text-base-content/60" />
+      <div class="min-w-0 flex-1">
+        <p id="details-check-in-cadence-title">
+          {if @cadence,
+            do: "Check in " <> every_long(@cadence.every),
+            else: "Check in automatically"}
+        </p>
+        <p id="details-check-in-cadence-sub" class="truncate text-xs text-base-content/50">
+          <%= cond do %>
+            <% @cadence && @pause -> %>
+              <span class="text-warning">{@pause}</span> · stops when the task is done
+            <% @cadence -> %>
+              next {next_clock(@cadence)}{@owner && " · " <> @owner.name} · stops when the task is done
+            <% @disabled? -> %>
+              No owner to check in
+            <% true -> %>
+              Off
+          <% end %>
+        </p>
+      </div>
+      <button
+        :if={!@disabled?}
+        type="button"
+        id="details-check-in-cadence-change"
+        data-cadence-trigger
+        class="shrink-0 text-xs font-medium text-primary hover:underline"
+        aria-haspopup="menu"
+        aria-expanded="false"
+        aria-controls="check-in-menu"
+      >
+        {if @cadence, do: "Change", else: "Set"}
+      </button>
+    </div>
     """
   end
 
@@ -4110,6 +4277,7 @@ defmodule CanopyWeb.ChannelLive do
   attr :stopped?, :boolean, default: false
   attr :paused?, :boolean, default: false
   attr :check_in_pending?, :boolean, default: false
+  attr :check_in_cadence, :map, default: nil
 
   # The channel's details in the side panel (the third kind, after a thread
   # and an activity): the task, the agents, the repository's locks, what runs
@@ -4173,6 +4341,13 @@ defmodule CanopyWeb.ChannelLive do
               >
                 {if @check_in_pending?, do: "· Checking in…", else: "· Check in"}
               </button>
+              <span
+                :if={@check_in_cadence && !@archived?}
+                id="details-check-in-every"
+                class="text-base-content/60"
+              >
+                · every {@check_in_cadence.every}
+              </span>
             </dd>
             <dt class="text-base-content/50">Branch</dt>
             <dd id="branch" class="min-w-0 truncate font-mono">{@branch || "—"}</dd>
@@ -4292,6 +4467,13 @@ defmodule CanopyWeb.ChannelLive do
 
         <.details_section id="details-automation" key="automation" title="Automation">
           <div class="-mx-2 flex flex-col">
+            <.cadence_row
+              :if={!@archived? and @channel.kind != "pa"}
+              cadence={@check_in_cadence}
+              owner={@channel.owner}
+              pause={@check_in_pause_text}
+              disabled?={@check_in_cadence_disabled?}
+            />
             <.disclosure
               :if={!@dm?}
               id="edit-playbook"
@@ -4836,10 +5018,60 @@ defmodule CanopyWeb.ChannelLive do
           {false, ask}
       end
 
+    cadence = assigns[:check_in_cadence]
+    pause = cadence && cadence_pause(channel, owner, name, assigns)
+
     assigns
     |> assign(:check_in_disabled?, disabled?)
-    |> assign(:check_in_title, title)
+    |> assign(:check_in_title, title <> cadence_title(cadence, pause))
+    |> assign(:check_in_pause_text, pause)
+    # Off must stay reachable, so the caret is disabled only when there's no
+    # usable owner and nothing to turn off.
+    |> assign(
+      :check_in_cadence_disabled?,
+      is_nil(cadence) and (is_nil(owner_id) or (owner != nil and !owner.active))
+    )
   end
+
+  # Why scheduled check-ins are skipping right now, first match wins. The
+  # backend has no pause state (its ticks just skip), so this is derived
+  # from what the page already knows. Names are the channel's current owner.
+  defp cadence_pause(channel, owner, name, assigns) do
+    cond do
+      is_nil(channel.owner_agent_id) -> "Paused: the channel has no owner"
+      is_nil(owner) -> "Paused: @#{name} isn't in this channel"
+      !owner.active -> "Paused: @#{name} is inactive"
+      limit_reached?(channel, assigns.spent) -> "Paused: at the spend limit"
+      assigns.stopped? or assigns.paused? -> "Paused until you reply"
+      true -> nil
+    end
+  end
+
+  defp cadence_title(nil, _pause), do: ""
+
+  defp cadence_title(cadence, nil),
+    do: " · Checks in #{every_long(cadence.every)} · next #{next_clock(cadence)}"
+
+  defp cadence_title(cadence, pause),
+    do:
+      " · Checks in #{every_long(cadence.every)} · " <>
+        String.replace_prefix(pause, "Paused", "paused")
+
+  # "10:45", local, like the Scheduled list
+  defp next_clock(%{next_run_at: %DateTime{} = at}),
+    do: at |> Canopy.Schedules.When.to_local_naive() |> Calendar.strftime("%H:%M")
+
+  defp next_clock(_cadence), do: "—"
+
+  defp cadence_words(nil), do: "off"
+  defp cadence_words(cadence), do: every_long(cadence.every)
+
+  defp cadence_error(:archived), do: "This channel is archived."
+  defp cadence_error(:no_owner), do: "This channel has no owner to check in."
+  defp cadence_error(:not_allowed), do: "The assistant's channel has no scheduled check-ins."
+  defp cadence_error(:resetting), do: CanopyWeb.EnvironmentComponents.resetting_message()
+  # a changeset from the schedule insert, or anything newer
+  defp cadence_error(_reason), do: "Couldn't change scheduled check-ins. Try again."
 
   # The Assistant row's value: "Off", or the mode and how many decisions.
   defp pa_mode_value(mode, total) when mode in ["safe", "all"] do

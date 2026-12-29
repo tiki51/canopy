@@ -46,11 +46,11 @@ defmodule Canopy.Schedules do
     )
   end
 
-  @doc "Active schedule counts keyed by agent id, for the sidebar."
+  @doc "Active schedule counts keyed by agent id, for the sidebar (the user's check-in cadence left out)."
   def active_counts_by_agent do
     Repo.all(
       from s in Schedule,
-        where: s.status == "active",
+        where: s.status == "active" and coalesce(s.source, "") != "check_in",
         group_by: s.agent_id,
         select: {s.agent_id, count(s.id)}
     )
@@ -97,6 +97,39 @@ defmodule Canopy.Schedules do
     end
   end
 
+  @doc """
+  Creates the channel's check-in cadence row (`source: "check_in"`, see
+  `Canopy.CheckIn.Cadence`) and its job. No line: the cadence records its own.
+  """
+  def create_check_in(attrs) do
+    base = Map.merge(attrs, %{source: "check_in", kind: "recurring"})
+
+    with {:ok, schedule} <- %Schedule{} |> Schedule.changeset(base) |> Repo.insert(),
+         {:ok, _job} <- enqueue(schedule) do
+      notify(schedule)
+      {:ok, get!(schedule.id)}
+    end
+  end
+
+  @doc """
+  Changes an active schedule's timing (`attrs`: `:cron`, `:next_run_at`, …)
+  and re-times its job. The worker is unique on `schedule_id`, so the pending
+  job is dropped first, or the insert would hand back the old job at its old
+  time.
+  """
+  def reschedule(%Schedule{status: "active"} = schedule, attrs) do
+    with {:ok, schedule} <- schedule |> Schedule.changeset(attrs) |> Repo.update() do
+      drop_jobs(schedule)
+      {:ok, _} = enqueue(schedule)
+      notify(schedule)
+      {:ok, Repo.preload(schedule, @preloads, force: true)}
+    end
+  end
+
+  @doc "Saves fields of a schedule with no line and no broadcast (a cadence's `check_state`)."
+  def update_quietly(%Schedule{} = schedule, attrs),
+    do: schedule |> Schedule.changeset(attrs) |> Repo.update()
+
   @doc "Moves an active once schedule (an Auto nudge) to `at`, re-timing its job."
   def retime(%Schedule{kind: "once", status: "active"} = schedule, %DateTime{} = at) do
     {:ok, schedule} =
@@ -138,7 +171,9 @@ defmodule Canopy.Schedules do
     count =
       Repo.one(
         from s in Schedule,
-          where: s.agent_id == ^agent_id and s.channel_id == ^channel_id and s.status == "active",
+          where:
+            s.agent_id == ^agent_id and s.channel_id == ^channel_id and s.status == "active" and
+              coalesce(s.source, "") != "check_in",
           select: count(s.id)
       )
 
@@ -314,8 +349,14 @@ defmodule Canopy.Schedules do
   def pause_for_agent(agent_id, reason),
     do: pause_where(dynamic([s], s.agent_id == ^agent_id), reason)
 
+  # The check-in cadence is never paused: its ticks skip while the channel is
+  # archived (it is stopped first) or its owner unusable, and it writes no
+  # generic lines (`Canopy.CheckIn.Cadence`).
   defp pause_where(condition, reason) do
-    from(s in Schedule, where: s.status == "active", where: ^condition)
+    from(s in Schedule,
+      where: s.status == "active" and coalesce(s.source, "") != "check_in",
+      where: ^condition
+    )
     |> Repo.all()
     |> Enum.each(fn schedule ->
       {:ok, schedule} = set_status(schedule, "paused", reason)
@@ -411,6 +452,13 @@ defmodule Canopy.Schedules do
 
   defp do_fire(schedule, now) do
     cond do
+      # the user's check-in cadence: the channel's server decides each tick
+      schedule.source == "check_in" ->
+        case Canopy.CheckIn.Cadence.tick(schedule, now) do
+          :stopped -> :ok
+          _ -> advance(schedule, now)
+        end
+
       # an Auto nudge lifts its pause, which nudges every agent that waited;
       # with the pause already lifted it fires as a plain once schedule
       schedule.source == "auto" and Canopy.EnginePauses.fire_auto(schedule) ->
@@ -531,6 +579,9 @@ defmodule Canopy.Schedules do
         where: j.state in ["scheduled", "available", "retryable"]
     )
   end
+
+  # the check-in cadence records its own lines (`Canopy.CheckIn.Cadence`)
+  defp record(%Schedule{source: "check_in"}, _type, _extra), do: {:ok, nil}
 
   defp record(schedule, type, extra) do
     {:ok, _} =

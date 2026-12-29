@@ -22,7 +22,7 @@ defmodule Canopy.Runtime.Routing do
   | `watch` | a GitHub watch found something |
   | `playbook` / `playbook_nudge` | a playbook run's start, approval, step, or stall nudge |
   | `lock_grant` | a lock the agent waited for |
-  | `check_in` | the user pressed Check in |
+  | `check_in` | the user pressed Check in, or a scheduled check-in's tick (`check_in_scheduled`) |
   | `escalation` | the re-run after `canopy_escalate`, or after a light turn failed |
   | `other` | anything else |
 
@@ -61,6 +61,7 @@ defmodule Canopy.Runtime.Routing do
   def kind_for_trigger("lock"), do: "lock_grant"
   def kind_for_trigger("compact"), do: "compact"
   def kind_for_trigger("check_in"), do: "check_in"
+  def kind_for_trigger("check_in_scheduled"), do: "check_in"
   def kind_for_trigger("user"), do: "user_message"
   def kind_for_trigger("delegation"), do: "delegation_task"
   def kind_for_trigger("handoff"), do: "handoff_request"

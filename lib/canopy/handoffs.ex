@@ -145,6 +145,16 @@ defmodule Canopy.Handoffs do
 
   def reject(%Handoff{}, _reason), do: {:error, :not_pending}
 
+  @doc "A channel's accepted handoffs that are not completed yet (the roll call's items)."
+  def accepted_for_channel(channel_id) do
+    Repo.all(
+      from h in Handoff,
+        where: h.channel_id == ^channel_id and h.status == "accepted" and is_nil(h.completed_at),
+        order_by: [asc: h.id],
+        preload: ^@preloads
+    )
+  end
+
   @doc "Handoffs in a channel that are still waiting for the target's decision."
   def pending_for_channel(channel_id) do
     Repo.all(

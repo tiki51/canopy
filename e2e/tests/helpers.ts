@@ -64,7 +64,11 @@ export async function openDetails(page: Page) {
 }
 
 // Header controls HeaderFit may hide for lack of room, and their twin in Details.
-const IN_DETAILS: Record<string, string> = { "edit-budget": "edit-budget-row", "check-in": "details-check-in" };
+const IN_DETAILS: Record<string, string> = {
+  "edit-budget": "edit-budget-row",
+  "check-in": "details-check-in",
+  "check-in-cadence": "details-check-in-cadence-change",
+};
 
 /**
  * Opens the Changes modal from ⌘K, so the page behind it keeps its layout

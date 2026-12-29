@@ -362,7 +362,7 @@
 
 /* Channel header (CanopyWeb.ChannelLive): the HeaderFit hook
    (assets/js/hooks/header_fit.js) sets data-fit to the collapse steps the
-   header needs at its width. Check in and Details carry data-hdr="rest", Stop
+   header needs at its width. The Check in group and Details carry data-hdr="rest", Stop
    data-hdr="stop"; data-hdr-label is a label that can go, data-hdr-detail a
    chip's detail, and data-hdr-short the agents button's short wording. */
 #channel-header [data-hdr-short] { display: none; }
@@ -377,7 +377,7 @@
 #channel-header[data-fit~="chip-label"] [data-hdr-divider],
 #channel-header[data-fit~="agents-count"] #agents-button [data-hdr-dots],
 #channel-header[data-fit~="agents-count"] #agents-button:not(:has(#agents-waiting)),
-#channel-header[data-fit~="check-in"] #check-in { display: none; }
+#channel-header[data-fit~="check-in"] #check-in-group { display: none; }
 #channel-header[data-fit~="agents-short"] #agents-button [data-hdr-short] { display: inline; }
 /* Once Stop is an icon, a long channel name truncates. */
 #channel-header[data-fit~="stop-icon"] #channel-name { flex-shrink: 1; }
@@ -570,6 +570,10 @@
 .sidebar-menu .menu-note { padding: 0.125rem 0.5rem 0.375rem; font-size: 11px; color: color-mix(in oklab, var(--color-base-content) 60%, transparent); }
 .sidebar-menu .menu-check { width: 1rem; flex-shrink: 0; text-align: center; color: var(--color-primary); }
 .sidebar-menu .menu-check[class*="hero-"] { color: inherit; }
+/* The header's check-in cadence menu (assets/js/hooks/check_in_cadence.js),
+   the same Menu: a heading note over the radio items, a footer note below. */
+.check-in-menu { min-width: 15rem; }
+.sidebar-menu .menu-heading { padding-top: 0.375rem; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
 @media (pointer: coarse) { .sidebar-menu [role^="menuitem"] { min-height: 2.5rem; } }
 @media (forced-colors: active) { .sidebar-menu [role^="menuitem"]:focus { outline: 2px solid Highlight; outline-offset: -2px; } }
 /* A section's rows: indented under the header's icon, with a 1px rail. Keyed on

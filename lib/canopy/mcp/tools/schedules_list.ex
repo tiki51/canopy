@@ -54,6 +54,14 @@ defmodule Canopy.MCP.Tools.SchedulesList do
       String.slice(s.instruction, 0, 120)
   end
 
+  # the user's check-in cadence: listed, read-only
+  defp line(%{source: "check_in"} = s) do
+    every = (s.check_state || %{})["every"]
+
+    "[#{s.id}] @#{s.agent.name} in ##{s.channel.name}: the user's scheduled check-in, every #{every}, " <>
+      "next #{Schedules.local_text(s.next_run_at)} (#{Schedules.relative(s.next_run_at)}) — read-only; only the user changes it"
+  end
+
   defp line(s) do
     timing =
       case s.kind do

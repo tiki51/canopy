@@ -652,8 +652,16 @@ defmodule Canopy.Runtime do
 
   A press that is accepted records a `check_in_requested` line. Whether one
   is pending is broadcast as `{:check_in, boolean}` on the channel's topic.
+
+  `by: :cadence, every: "15m"` is a scheduled check-in's tick
+  (`Canopy.CheckIn.Cadence`). It never lifts a hold and is never held. It
+  answers `{:ok, :started | {:queued, _}}` when it runs (recording
+  `check_in_requested` with `"by" => "cadence"`), or `{:skipped, reason}`
+  with no line: `:no_owner`, `:already_pending`, `:held`, `:limit_reached`,
+  `:engine_paused` or `:unchanged`. A press that finds a tick waiting to
+  start takes it over (`{:ok, {:queued, _}}` or `:lifted_hold`).
   """
-  def check_in(channel_id) do
+  def check_in(channel_id, opts \\ []) do
     channel = Channels.get!(channel_id)
 
     cond do
@@ -665,7 +673,7 @@ defmodule Canopy.Runtime do
 
       true ->
         case ensure_channel(channel_id) do
-          {:ok, pid} -> ChannelServer.check_in(pid)
+          {:ok, pid} -> ChannelServer.check_in(pid, opts)
           {:error, :resetting} -> {:error, :resetting}
         end
     end
