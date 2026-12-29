@@ -3276,6 +3276,7 @@ defmodule CanopyWeb.ChannelLive do
                   )
                 }
                 channels={@channel_links}
+                notes={@memory_vault? && %{repository_id: @channel.repository_id}}
                 mentions={@mention_names}
                 activity={turn_ui(@act, @activity, event)}
                 receipt={receipt_of(@receipts, event)}
@@ -3420,6 +3421,7 @@ defmodule CanopyWeb.ChannelLive do
           user_name={@user.display_name}
           compact?={@compact?}
           channel_links={@channel_links}
+          memory_vault?={@memory_vault?}
           mention_names={@mention_names}
           telemetry={
             for {agent_id, card} <- @telemetry,
@@ -5775,6 +5777,7 @@ defmodule CanopyWeb.ChannelLive do
   attr :user_name, :string, required: true
   attr :compact?, :boolean, default: true
   attr :channel_links, :map, default: %{}
+  attr :memory_vault?, :boolean, default: false, doc: "turn `[[note]]` links into chips"
   attr :mention_names, :any, default: MapSet.new()
   attr :telemetry, :list, default: [], doc: "`[{agent_id, card}]` of turns working here"
   attr :permissions, :list, default: []
@@ -5864,6 +5867,7 @@ defmodule CanopyWeb.ChannelLive do
             dom_prefix="thread-msg"
             thread={panel_thread(event, @channel, @thread)}
             channels={@channel_links}
+            notes={@memory_vault? && %{repository_id: @channel.repository_id}}
             mentions={@mention_names}
             activity={turn_ui(@act, @activity, event)}
             receipt={receipt_of(@receipts, event)}

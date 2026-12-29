@@ -576,6 +576,7 @@ defmodule Canopy.Engine.Codex do
           config_dir: config_dir,
           shell_exclude: shell_exclude,
           mcp_tool_timeout_ms: config(:mcp_tool_timeout_ms, :timer.minutes(30)),
+          disabled_tools: Canopy.MCP.Server.hidden_memory_tools(),
           extra_env: config(:env, [])
         )
 

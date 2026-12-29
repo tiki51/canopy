@@ -48,6 +48,11 @@ defmodule CanopyWeb.TimelineComponents do
   attr :dom_prefix, :string, default: "message"
   attr :channels, :map, default: %{}, doc: "channel name => id, for #channel links in bodies"
 
+  attr :notes, :map,
+    default: nil,
+    doc:
+      "`%{repository_id: id | nil}`: `[[note]]` chips resolve from the author's vault, then this repo's, then team"
+
   attr :mentions, :any,
     default: MapSet.new(),
     doc: "agent and team names highlighted as @mentions in bodies"
@@ -83,6 +88,7 @@ defmodule CanopyWeb.TimelineComponents do
         names={@names}
         user_name={@user_name}
         channels={@channels}
+        notes={@notes}
         mentions={@mentions}
         dom_prefix={@dom_prefix}
         thread_href={@thread[:href]}
@@ -274,6 +280,7 @@ defmodule CanopyWeb.TimelineComponents do
   attr :highlight, :boolean, default: false
   attr :target, :boolean, default: false
   attr :channels, :map, default: %{}
+  attr :notes, :map, default: nil, doc: "`%{repository_id: id | nil}` for `[[note]]` chips"
   attr :mentions, :any, default: MapSet.new()
 
   attr :receipt, :map,
@@ -410,6 +417,7 @@ defmodule CanopyWeb.TimelineComponents do
             :if={@message.body not in [nil, ""]}
             body={@message.body}
             channels={@channels}
+            notes={note_resolver(@notes, @message)}
             mentions={@mentions}
             here={Messages.here_mention(@message) != nil}
           />
@@ -895,6 +903,21 @@ defmodule CanopyWeb.TimelineComponents do
   end
 
   @doc """
+  The `[[note]]` resolver for a message: the author agent's vault, then the
+  channel's repository's, then team (`Canopy.Vault.resolve/2`). Nil when the
+  view passes no `notes` context, or the body has no `[[`.
+  """
+  def note_resolver(%{repository_id: repository_id}, %{body: body} = message)
+      when is_binary(body) do
+    if String.contains?(body, "[[") do
+      context = %{agent_id: Map.get(message, :agent_id), repository_id: repository_id}
+      &Canopy.Vault.resolve(&1, context)
+    end
+  end
+
+  def note_resolver(_notes, _message), do: nil
+
+  @doc """
   Renders a message body. Bodies are GitHub-flavoured Markdown, rendered by
   `CanopyWeb.Markdown` with raw HTML escaped. The inline variant, used for
   one-line system notes, keeps the text as written and only highlights mentions.
@@ -903,6 +926,11 @@ defmodule CanopyWeb.TimelineComponents do
   attr :body, :string, required: true
   attr :inline, :boolean, default: false
   attr :channels, :map, default: %{}
+
+  attr :notes, :any,
+    default: nil,
+    doc: "a `[[note]]` resolver (`Markdown.to_html/2`'s `notes:`); without it `[[x]]` stays text"
+
   attr :mentions, :any, default: MapSet.new()
 
   attr :here, :boolean,
@@ -929,6 +957,7 @@ defmodule CanopyWeb.TimelineComponents do
         :html,
         Markdown.to_html(assigns.body,
           channels: assigns.channels,
+          notes: assigns.notes,
           mentions: assigns.mentions,
           here: assigns.here
         )

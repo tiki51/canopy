@@ -158,8 +158,19 @@ defmodule Canopy.Environment.Worker do
 
     case {result, File.stat(path)} do
       {:ok, {:ok, %File.Stat{size: size}}} when size > 0 ->
-        send(ctx.resetter, {:backup, ctx.id, path})
-        {:ok, %{ctx | backup_path: path}}
+        # the vault's notes are kept beside it; no snapshot, no reset. A
+        # vault that was on once is reset while it's off too, so turning it
+        # on again never brings back cleared agents' notes.
+        case Canopy.Vault.Reset.snapshot(path) do
+          :ok ->
+            send(ctx.resetter, {:backup, ctx.id, path})
+            {:ok, %{ctx | backup_path: path}}
+
+          {:error, reason} ->
+            # nothing is reset, so the database backup isn't one
+            File.rm(path)
+            {:error, reason}
+        end
 
       {:ok, _} ->
         File.rm(path)
@@ -179,7 +190,17 @@ defmodule Canopy.Environment.Worker do
         send(ctx.resetter, {:committed, ctx.id})
         # the clear deleted the pending lifts of the pauses it kept
         Canopy.EnginePauses.reschedule_all()
-        {:ok, %{ctx | sweep_error: sweep(ctx)}}
+        # checked before the backup, so a failure here is rare: reported with the sweep's
+        vault_error =
+          case Canopy.Vault.Reset.clear() do
+            :ok -> nil
+            {:error, reason} -> reason
+          end
+
+        sweep_error =
+          [vault_error, sweep(ctx)] |> Enum.reject(&is_nil/1) |> Enum.join("; ")
+
+        {:ok, %{ctx | sweep_error: if(sweep_error == "", do: nil, else: sweep_error)}}
 
       {:error, reason} when is_exception(reason) ->
         {:error, Environment.error_message(reason)}

@@ -34,7 +34,15 @@ defmodule Canopy.EnvironmentTest do
         origin_channel_id: channel.id
       })
 
-    {:ok, _} = Canopy.Memory.put(agent.id, "remember this")
+    now = DateTime.utc_now()
+
+    Repo.insert!(%Canopy.Memory.AgentMemory{
+      agent_id: agent.id,
+      body: "remember this",
+      inserted_at: now,
+      updated_at: now
+    })
+
     team = team_fixture([agent])
 
     {:ok, _} =
@@ -183,6 +191,32 @@ defmodule Canopy.EnvironmentTest do
       assert f.reason == "injected failure"
       assert count("messages") == before
       refute Environment.resetting?()
+      assert File.ls(FakeBackup.dir()) in [{:ok, []}, {:error, :enoent}]
+    end
+
+    test "a failed vault snapshot aborts the reset: nothing deleted, no backup left" do
+      workspace()
+      before = count("messages")
+      # the worker isn't the test's process, so it snapshots the configured vault dir
+      File.mkdir_p!(Canopy.Vault.Location.configured())
+      fake = Path.join(System.tmp_dir!(), "failing-cp-#{System.unique_integer([:positive])}")
+      File.write!(fake, "#!/bin/sh\necho 'no space left' >&2\nexit 1\n")
+      File.chmod!(fake, 0o755)
+      Application.put_env(:canopy, :vault_cp_bin, fake)
+
+      on_exit(fn ->
+        Application.delete_env(:canopy, :vault_cp_bin)
+        File.rm(fake)
+      end)
+
+      id = reset!()
+
+      assert_received {:environment,
+                       {:reset_failed, %{id: ^id, step: :backing_up, deleted?: false} = f}}
+
+      assert f.reason == "the vault couldn't be copied (no space left)"
+      assert count("messages") == before
+      assert Agents.list() != []
       assert File.ls(FakeBackup.dir()) in [{:ok, []}, {:error, :enoent}]
     end
 

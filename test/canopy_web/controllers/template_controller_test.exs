@@ -1,13 +1,15 @@
 defmodule CanopyWeb.TemplateControllerTest do
   use CanopyWeb.ConnCase, async: false
 
-  alias Canopy.{Memory, Playbooks}
+  setup :vault
+
+  alias Canopy.Playbooks
   alias Canopy.Fixtures
   alias Canopy.Templates.{AgentTemplate, Bundle}
 
   test "an agent downloads as <name>.md with strict headers", %{conn: conn} do
     agent = Fixtures.agent_fixture(%{name: "exported", system_prompt: "Exported prompt."})
-    {:ok, _} = Memory.put(agent.id, "A private note.")
+    _ = note_fixture(%{scope: {:agent, agent.id}, slug: "private", body: "A private note."})
 
     conn = get(conn, ~p"/agents/#{agent.id}/export")
     assert conn.status == 200
@@ -23,10 +25,20 @@ defmodule CanopyWeb.TemplateControllerTest do
 
   test "memory comes only with memory=1", %{conn: conn} do
     agent = Fixtures.agent_fixture(%{name: "remembers"})
-    {:ok, _} = Memory.put(agent.id, "A private note.")
+
+    _ =
+      note_fixture(%{
+        scope: {:agent, agent.id},
+        slug: "private",
+        title: "Private",
+        body: "A private note."
+      })
 
     body = conn |> get(~p"/agents/#{agent.id}/export?memory=1") |> response(200)
-    assert {:ok, %{memory: "A private note."}} = AgentTemplate.decode(body)
+    # each note's file as it is, behind a marker naming its slug
+    assert {:ok, %{memory: memory}} = AgentTemplate.decode(body)
+    assert memory =~ ~r/\A<!-- canopy:note private -->\n---\ntitle: Private\n/
+    assert memory =~ ~r/\n---\nA private note.\z/
   end
 
   test "an unknown id is a 404", %{conn: conn} do

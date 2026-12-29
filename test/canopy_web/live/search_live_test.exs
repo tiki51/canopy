@@ -241,4 +241,51 @@ defmodule CanopyWeb.SearchLiveTest do
     assert input =~ "focus:ring-primary/40"
     assert input =~ "focus:border-primary"
   end
+
+  describe "the Memory tab" do
+    setup [:vault, :vault_on]
+
+    test "finds vault notes, links them to /memory, and hides the channel filter",
+         %{conn: conn} = ctx do
+      note =
+        note_fixture(%{
+          scope: {:agent, ctx.agent.id},
+          slug: "payments-worker",
+          title: "Payments worker",
+          body: "The zebrafish worker retries."
+        })
+
+      old =
+        note_fixture(%{
+          slug: "old-worker",
+          title: "Old worker",
+          body: "A zebrafish note.",
+          superseded_by: "payments-worker"
+        })
+
+      {:ok, view, _html} = live(conn, ~p"/search?q=zebrafish")
+      assert has_element?(view, "#search-tab-memory", "Memory")
+      assert has_element?(view, "#search-count-memory", "2")
+      # "All" includes notes
+      assert has_element?(view, "#result-#{note.id}", "Payments worker")
+
+      {:ok, view, _html} = live(conn, ~p"/search?q=zebrafish&kind=memory")
+
+      assert href(view, "#result-#{note.id}") ==
+               CanopyWeb.MemoryLive.note_path(note.scope, note.slug)
+
+      assert has_element?(view, "#result-#{note.id}", "@" <> ctx.agent.name)
+      assert has_element?(view, "#result-#{note.id} mark")
+      assert has_element?(view, "#result-#{old.id} .badge", "superseded")
+      refute has_element?(view, "#search-filters_channel")
+      assert has_element?(view, "#search-filters", "In the vault of")
+
+      # the agent filter means "in that agent's vault"
+      {:ok, view, _html} =
+        live(conn, ~p"/search?#{[q: "zebrafish", kind: "memory", agent: ctx.agent.id]}")
+
+      assert has_element?(view, "#result-#{note.id}")
+      refute has_element?(view, "#result-#{old.id}")
+    end
+  end
 end

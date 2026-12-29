@@ -27,7 +27,7 @@ const MODES = {
   "/": {chip: "/ slash", placeholder: "Start a slash command…"},
 }
 const PLACEHOLDER = "Jump to a channel, agent, file or command…"
-const LIMITS = {channels: 5, dms: 5, agents: 5, repos: 3, files: 5, sessions: 5, commands: 6}
+const LIMITS = {channels: 5, dms: 5, agents: 5, repos: 3, files: 5, notes: 6, sessions: 5, commands: 6}
 const MODE_LIMIT = 30
 
 const ROW_CLASS =
@@ -48,6 +48,7 @@ const CommandPalette = {
     this.rows = []
     this.active = 0
     this.files = []
+    this.notes = []
     this.sessions = []
     this.fileSeq = 0
 
@@ -128,6 +129,7 @@ const CommandPalette = {
     return {
       path: ctx.path,
       paused: ctx.paused,
+      memoryVault: Boolean(ctx.memory_vault),
       channel: this.currentChannel(),
       repoId: ctx.repo_id,
       repos: items.filter(i => i.t === "repo"),
@@ -290,6 +292,7 @@ const CommandPalette = {
         ["Agents", of("agent", "team"), LIMITS.agents],
         ["Repositories", of("repo"), LIMITS.repos],
         ["Files", this.files.map(fileEntry), LIMITS.files],
+        ["Notes", this.notes.map(noteEntry), LIMITS.notes],
         ["Assistant", this.sessions.map(sessionEntry), LIMITS.sessions],
         ["Commands", this.commandEntries(), LIMITS.commands],
       ],
@@ -454,6 +457,14 @@ const CommandPalette = {
         }
         return {...entry, enter: open, alt: attach, hints: ["↵ open", channel && !channel.archived ? "⇧↵ attach" : "⇧↵ in Files"]}
       }
+      case "note": {
+        // not a recent: notes aren't in data-items, so a recent couldn't be shown
+        const open = () => {
+          this.close()
+          this.js().navigate(entry.note.url)
+        }
+        return {...entry, enter: open, hints: ["↵ open"]}
+      }
       case "pa": {
         // a chat with the assistant opens in its window, wherever you are
         const open = () => {
@@ -571,8 +582,9 @@ const CommandPalette = {
     const seq = ++this.fileSeq
     const q = this.input.value.trim()
     if (this.step || this.mode || q.length < 2) {
-      if (this.files.length > 0 || this.sessions.length > 0) {
+      if (this.files.length > 0 || this.notes.length > 0 || this.sessions.length > 0) {
         this.files = []
+        this.notes = []
         this.sessions = []
         this.render(true)
       }
@@ -582,6 +594,12 @@ const CommandPalette = {
       this.pushEvent("cmdk:files", {q, seq}, reply => {
         if (!reply || reply.seq !== seq || !this.dialog.open) return
         this.files = reply.files || []
+        this.render(true)
+      })
+      // vault notes, by title or name (Canopy.Vault.complete/2), while it is on
+      if (this.context().memory_vault) this.pushEvent("cmdk:notes", {q, seq}, reply => {
+        if (!reply || reply.seq !== seq || !this.dialog.open) return
+        this.notes = reply.notes || []
         this.render(true)
       })
       // the assistant's chats, by title or text (Canopy.Assistant.list_sessions/1)
@@ -751,6 +769,7 @@ const ICONS = {
   team: "hero-user-group-mini",
   repo: "hero-folder-mini",
   file: "hero-document-mini",
+  note: "hero-light-bulb-mini",
   command: "hero-command-line-mini",
   search: "hero-magnifying-glass-mini",
   section: "hero-folder-open-mini",
@@ -808,6 +827,10 @@ function fileEntry(file) {
   return {key: `file:${file.id}`, kind: "file", id: file.id, file, fields: [file.filename]}
 }
 
+function noteEntry(note) {
+  return {key: `note:${note.url}`, kind: "note", id: note.url, name: note.title, note, fields: [note.title, note.slug]}
+}
+
 // The server already matched the query inside the chat (title or any
 // message), so the query it answered is a field too: a session found by its
 // body still ranks, below one whose title matches.
@@ -856,6 +879,8 @@ function rowSub(row) {
       return row.command.summary
     case "pa":
       return row.sub
+    case "note":
+      return row.note.scope_label
   }
   return null
 }

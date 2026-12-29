@@ -77,6 +77,15 @@ defmodule Canopy.Settings.Setting do
     # when first-run setup was finished or skipped; nil sends `/` to /welcome.
     # Set only by `Canopy.Settings.mark_onboarded/0`, never cast.
     field :onboarded_at, :utc_datetime_usec
+    # the memory vault (Canopy.Vault), experimental and off until turned on;
+    # set only by `Canopy.Vault.set_enabled/1`, never cast. When it was first
+    # turned on: the old memory is imported then, once.
+    field :memory_vault, :boolean, default: false
+    field :memory_vault_imported_at, :utc_datetime_usec
+    # with it on: notes suggested in wake prompts, and "Open in Obsidian"
+    # links on the Memory page
+    field :memory_recall, :boolean, default: true
+    field :show_obsidian_links, :boolean, default: true
 
     timestamps(type: :utc_datetime_usec)
   end
@@ -131,7 +140,9 @@ defmodule Canopy.Settings.Setting do
       :codex_fallback,
       :opencode_fallback,
       :playbook_repo,
-      :playbook_branch
+      :playbook_branch,
+      :memory_recall,
+      :show_obsidian_links
     ])
     # "" is the repository root, so it mustn't become the "playbooks" default
     |> cast(attrs, [:playbook_folder], empty_values: [])

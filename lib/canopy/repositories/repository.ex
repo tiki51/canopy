@@ -12,6 +12,9 @@ defmodule Canopy.Repositories.Repository do
   schema "repositories" do
     field :name, :string
     field :path, :string
+    # its folder in the memory vault, repos/<vault_folder>/ (Canopy.Vault):
+    # assigned once, kept when the repository is renamed
+    field :vault_folder, :string
 
     has_many :channels, Canopy.Channels.Channel
 

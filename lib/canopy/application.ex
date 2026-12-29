@@ -20,6 +20,15 @@ defmodule Canopy.Application do
       {Oban, Application.fetch_env!(:canopy, Oban)},
       # Documents shared before the search index existed get indexed once
       Canopy.Search.Backfill,
+      # The memory vault (Canopy.Vault): its tables, and while it's on (it's
+      # experimental, off by default) one Canopy per vault folder and a
+      # reindex at boot
+      Canopy.Vault.Tables,
+      Canopy.Vault.Runtime,
+      Supervisor.child_spec({Task, &Canopy.Vault.Runtime.boot/0},
+        id: :vault_boot,
+        restart: :temporary
+      ),
       # Per-repository SSE subscriptions to the OpenCode server
       Canopy.OpenCode.Supervisor,
       # One `claude -p` process per Claude Code turn, and the prompts they wait on

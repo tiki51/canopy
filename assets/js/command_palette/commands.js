@@ -12,7 +12,7 @@
 //   {sectionStep: true}           asks which section to move the channel to
 //   {assistant: true}             opens the assistant's window on a new session
 //
-// `ctx`: {path, paused, channel: {id, kind, archived, section} | null, repoId,
+// `ctx`: {path, paused, memoryVault (the experimental vault is on), channel: {id, kind, archived, section} | null, repoId,
 // repos: [{id, name}], sections: [{id, name}] (the open channel's project),
 // playbooks: [{id, name}], notify: "on" | "off" | "blocked" | "unsupported" |
 // null}. No DOM here.
@@ -40,9 +40,12 @@ const STATIC = [
     when: ctx => ctx.path !== path,
     action: {navigate: path},
   })),
+  // the memory vault's page and commands only while it is on (Settings → Memory)
+  {id: "go-memory", label: "Go to Memory", keywords: ["notes", "vault", "obsidian", "remember"], when: ctx => ctx.memoryVault && ctx.path !== "/memory", action: {navigate: "/memory"}},
   {id: "ask-assistant", label: "Ask the assistant (⌘J)", keywords: ["pa", "assistant", "chat", "help", "parrot"], action: {assistant: true}},
   {id: "new-channel", label: "New channel", keywords: ["create"], action: {navigate: "/channels/new"}},
   {id: "new-dm", label: "New direct message…", keywords: ["create", "dm", "message"], action: {dmPicker: true}},
+  {id: "new-note", label: "Memory: new note", keywords: ["create", "note", "vault", "remember"], when: ctx => ctx.memoryVault, action: {navigate: "/memory?new=1"}},
   {id: "new-agent", label: "New agent", keywords: ["create"], action: {navigate: "/agents/new"}},
   {id: "import-agents", label: "Import agents…", keywords: ["template", "upload", "bundle", "team"], when: ctx => ctx.path !== "/agents/import", action: {navigate: "/agents/import"}},
   {id: "agent-gallery", label: "Agent gallery", keywords: ["templates", "starter", "add"], when: ctx => ctx.path !== "/agents/gallery", action: {navigate: "/agents/gallery"}},

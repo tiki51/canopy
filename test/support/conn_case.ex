@@ -28,6 +28,7 @@ defmodule CanopyWeb.ConnCase do
       import Plug.Conn
       import Phoenix.ConnTest
       import CanopyWeb.ConnCase
+      import Canopy.VaultHelpers
     end
   end
 

@@ -40,6 +40,13 @@ defmodule Canopy.AgentSessions.AgentSession do
     # a fallback root session (`Canopy.Fallback`): the agent's own engine it
     # stands in for while that engine is paused; nil on a primary session
     field :fallback_of, :string
+    # the memory blocks its system prompt carries, rendered once per session
+    # so note writes never change the prompt's cached prefix
+    # (`Canopy.Vault.Prompt`): `%{"memory", "notes", "sid"}`; and when it
+    # last saw vault changes, for the wake prompt's delta
+    field :memory_prompt, :map
+    field :memory_prompt_at, :utc_datetime_usec
+    field :memory_seen_at, :utc_datetime_usec
 
     belongs_to :channel, Canopy.Channels.Channel
     belongs_to :agent, Canopy.Agents.Agent

@@ -327,6 +327,26 @@ defmodule Canopy.Engine.CodexTest do
       assert agent_id == ctx.coder.id
     end
 
+    test "the memory tools the vault hides are disabled_tools on the next turn's process", ctx do
+      disabled = fn ->
+        [_, list] =
+          Regex.run(~r/mcp_servers\.canopy\.disabled_tools=(\[[^\]]*\])/, File.read!(ctx.log))
+
+        File.rm!(ctx.log)
+        JSON.decode!(list)
+      end
+
+      vault_off()
+      {:ok, _} = Runtime.post_user_message(ctx.channel.id, "@#{ctx.coder.name} first")
+      assert_receive {:timeline, %{event_type: "agent_turn_completed"}}, 10_000
+      assert disabled.() == ~w(memory_search memory_get memory_note_write)
+
+      vault_on()
+      {:ok, _} = Runtime.post_user_message(ctx.channel.id, "@#{ctx.coder.name} second")
+      assert_receive {:timeline, %{event_type: "agent_turn_completed"}}, 10_000
+      assert disabled.() == ~w(memory_read memory_write notes_read notes_write)
+    end
+
     test "the next wake resumes the thread", ctx do
       {:ok, _} = Runtime.post_user_message(ctx.channel.id, "@#{ctx.coder.name} first")
       assert_receive {:timeline, %{event_type: "agent_turn_completed"}}, 10_000

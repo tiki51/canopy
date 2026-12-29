@@ -115,17 +115,33 @@ defmodule Canopy.AgentSessions do
   @doc """
   Renames the session's engine id: Codex picks its thread id on the first
   turn, and the session was created under a placeholder (`Canopy.Engine.Codex`).
-  The engine has the session from now on, so it is marked seen too.
+  The engine has the session from now on, so it is marked seen too. The
+  stored memory blocks belong to the same conversation, so they follow.
   """
   def put_engine_session_id(session_id, engine_session_id)
       when is_binary(session_id) and is_binary(engine_session_id) do
+    memory_prompt =
+      case Repo.get(AgentSession, session_id) do
+        %AgentSession{memory_prompt: %{"sid" => old} = blocks, engine_session_id: old} ->
+          [memory_prompt: rename_memory_prompt(blocks, old, engine_session_id)]
+
+        _ ->
+          []
+      end
+
     {n, _} =
       Repo.update_all(from(s in AgentSession, where: s.id == ^session_id),
-        set: [engine_session_id: engine_session_id, last_seen_at: DateTime.utc_now()]
+        set:
+          [engine_session_id: engine_session_id, last_seen_at: DateTime.utc_now()] ++
+            memory_prompt
       )
 
     if n == 1, do: {:ok, engine_session_id}, else: {:error, :not_found}
   end
+
+  @doc "Stored memory blocks keyed on `old` re-keyed on `new`; others unchanged."
+  def rename_memory_prompt(%{"sid" => old} = blocks, old, new), do: %{blocks | "sid" => new}
+  def rename_memory_prompt(blocks, _old, _new), do: blocks
 
   def touch(%AgentSession{} = session) do
     session
@@ -153,6 +169,45 @@ defmodule Canopy.AgentSessions do
     now = DateTime.utc_now()
     Repo.update_all(from(s in AgentSession, where: s.id == ^id), set: [brief_seen_at: now])
     %{session | brief_seen_at: now}
+  end
+
+  @doc """
+  Stores the memory blocks rendered for the session's system prompt
+  (`Canopy.Vault.Prompt.blocks/2`), tagged with its engine session id so a
+  replaced engine session renders afresh. The session has seen every vault
+  change up to now. Returns the session with them set.
+  """
+  def put_memory_prompt(%AgentSession{id: id} = session, blocks) when is_map(blocks) do
+    now = DateTime.utc_now()
+    blocks = Map.put(blocks, "sid", session.engine_session_id)
+
+    Repo.update_all(from(s in AgentSession, where: s.id == ^id),
+      set: [memory_prompt: blocks, memory_prompt_at: now, memory_seen_at: now]
+    )
+
+    %{session | memory_prompt: blocks, memory_prompt_at: now, memory_seen_at: now}
+  end
+
+  @doc "Drops the stored memory blocks (after a compaction), so the next turn renders them."
+  def clear_memory_prompt(%AgentSession{id: id} = session) do
+    Repo.update_all(from(s in AgentSession, where: s.id == ^id), set: [memory_prompt: nil])
+    %{session | memory_prompt: nil}
+  end
+
+  @doc """
+  Drops every session's stored memory blocks and what it has seen of the
+  vault, when the vault is turned on or off: blocks rendered before an off
+  period would miss what was imported at the next turn-on.
+  """
+  def forget_memory_prompts do
+    Repo.update_all(AgentSession, set: [memory_prompt: nil, memory_seen_at: nil])
+    :ok
+  end
+
+  @doc "Stamps the vault changes up to `at` as seen by the session."
+  def mark_memory_seen(%AgentSession{id: id} = session, at \\ DateTime.utc_now()) do
+    Repo.update_all(from(s in AgentSession, where: s.id == ^id), set: [memory_seen_at: at])
+    %{session | memory_seen_at: at}
   end
 
   @doc """

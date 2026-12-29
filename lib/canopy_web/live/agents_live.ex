@@ -74,20 +74,25 @@ defmodule CanopyWeb.AgentsLive do
       |> assign(:agent_channels, [])
       |> assign(:agent_teams, [])
       |> assign(:agent_schedules, [])
+      # the Memory panel: the vault's notes while it is on (Settings → Memory),
+      # else the old memory document and its editor
+      |> assign(:agent_notes, [])
+      |> assign(:agent_notes_total, %{notes: 0, bytes: 0})
       |> assign(:agent_memory, "")
+      |> assign(:memory_updated_at, nil)
+      |> assign(:editing_memory?, false)
       |> assign(:agent_grants, [])
       # the toast after Remove on a global permission; Undo restores the grant
       |> assign(:undo, nil)
       |> assign(:light_profile, nil)
       |> assign(:routing_pauses, [])
       |> assign(:rule_stats, [])
-      |> assign(:memory_updated_at, nil)
-      |> assign(:editing_memory?, false)
       |> assign(:selected, MapSet.new())
       |> assign_form(Agents.change(%Agent{}))
       |> load_agents()
 
     if connected?(socket) do
+      Canopy.Vault.subscribe()
       Memory.subscribe()
       GlobalPermissions.subscribe()
       Settings.subscribe()
@@ -152,8 +157,23 @@ defmodule CanopyWeb.AgentsLive do
   def handle_info({:schedules, :changed, _channel_id}, %{assigns: %{agent: %Agent{}}} = socket),
     do: {:noreply, load_agent_details(socket)}
 
+  # The Memory panel follows this agent's vault, or its old memory, and
+  # changes over when the vault is switched on or off. An open old-memory
+  # editor stays, with Save off while the vault is on, so typed text isn't
+  # lost; Cancel shows the vault.
+  def handle_info({:memory_vault, _on?}, socket), do: {:noreply, load_memory(socket)}
+
   def handle_info(
         {:memory, :changed, agent_id},
+        %{assigns: %{agent: %Agent{id: agent_id}}} = socket
+      ),
+      do: {:noreply, load_memory(socket)}
+
+  def handle_info({:vault, :reindexed, _change}, %{assigns: %{agent: %Agent{}}} = socket),
+    do: {:noreply, load_memory(socket)}
+
+  def handle_info(
+        {:vault, _change, %{scope: {:agent, agent_id}}},
         %{assigns: %{agent: %Agent{id: agent_id}}} = socket
       ),
       do: {:noreply, load_memory(socket)}
@@ -330,6 +350,9 @@ defmodule CanopyWeb.AgentsLive do
 
   def handle_event("cancel_memory", _params, socket),
     do: {:noreply, socket |> assign(:editing_memory?, false) |> load_memory()}
+
+  def handle_event("save_memory", _params, %{assigns: %{memory_vault?: true}} = socket),
+    do: {:noreply, put_flash(socket, :error, memory_stranded())}
 
   def handle_event("save_memory", %{"memory" => body}, socket) do
     case Memory.put(socket.assigns.agent.id, body) do
@@ -787,6 +810,21 @@ defmodule CanopyWeb.AgentsLive do
 
   defp load_routing(socket), do: socket
 
+  # The agent's pinned notes, then its five latest, and its totals.
+  defp load_memory(%{assigns: %{agent: %Agent{id: id}, memory_vault?: true}} = socket) do
+    scope = {:agent, id}
+
+    %{notes: notes, total: total, bytes: bytes} =
+      Canopy.Vault.list([scope], sort: :pinned_recent, limit: 50)
+
+    {pinned, recent} = Enum.split_with(notes, & &1.pinned)
+
+    socket
+    |> assign(:agent_notes, pinned ++ Enum.take(recent, 5))
+    |> assign(:agent_notes_total, %{notes: total, bytes: bytes})
+  end
+
+  # The vault is off: the old memory document, as before the vault.
   defp load_memory(%{assigns: %{agent: %Agent{id: id}}} = socket) do
     socket
     |> assign(:agent_memory, Memory.get(id))
@@ -794,6 +832,10 @@ defmodule CanopyWeb.AgentsLive do
   end
 
   defp load_memory(socket), do: socket
+
+  defp memory_stranded,
+    do:
+      "The memory vault was turned on, so agents no longer read this memory and it can't be saved here. Copy anything you want to keep, then Cancel."
 
   # Empty optional strings should clear a field rather than fail validation.
   defp blank_to_nil(value) when is_binary(value) do
@@ -2061,6 +2103,49 @@ defmodule CanopyWeb.AgentsLive do
 
         <div class="flex flex-col gap-6">
           <Layouts.panel
+            :if={@memory_vault? and !@editing_memory?}
+            id="agent-memory-panel"
+            title="Memory"
+          >
+            <:actions>
+              <span id="agent-memory-total" class="text-[11px] text-base-content/60">
+                {CanopyWeb.MemoryComponents.count_label(
+                  @agent_notes_total.notes,
+                  @agent_notes_total.bytes
+                )}
+              </span>
+              <.link
+                id="agent-memory-open"
+                navigate={~p"/memory?scope=agent&agent=#{@agent.id}"}
+                class="btn btn-ghost btn-xs"
+              >
+                Open in Memory <.icon name="hero-chevron-right-mini" class="size-3.5" />
+              </.link>
+            </:actions>
+
+            <%!-- below the header, full width: beside the count and the link it
+                 wrapped to a column a few words wide --%>
+            <p id="agent-memory-about" class="mb-3 text-xs text-base-content/60">
+              Notes this agent keeps across repositories. The pinned ones ride in every prompt.
+            </p>
+            <div :if={@agent_notes == []} id="agent-memory-empty" class="text-xs text-base-content/60">
+              No notes yet. They fill in as the agent works.
+            </div>
+            <ul :if={@agent_notes != []} id="agent-memory" class="-mx-2.5 flex flex-col">
+              <li :for={note <- @agent_notes}>
+                <CanopyWeb.MemoryComponents.note_row
+                  id={"agent-note-#{note.id}"}
+                  note={note}
+                  labels={%{}}
+                  scope?={false}
+                  navigate={CanopyWeb.MemoryLive.link_to(note)}
+                />
+              </li>
+            </ul>
+          </Layouts.panel>
+
+          <Layouts.panel
+            :if={!@memory_vault? or @editing_memory?}
             id="agent-memory-panel"
             title="Memory"
             description="What this agent carries across repositories and channels. It goes into every prompt. The agent keeps it current, and you can edit it here."
@@ -2115,9 +2200,19 @@ defmodule CanopyWeb.AgentsLive do
                 class="w-full textarea font-mono text-xs leading-relaxed"
                 spellcheck="false"
               >{@agent_memory}</textarea>
+              <p :if={@memory_vault?} id="memory-form-stranded" class="text-xs text-warning">
+                {memory_stranded()}
+              </p>
               <div class="flex items-center justify-end gap-2">
                 <button type="button" class="btn btn-ghost btn-sm" phx-click="cancel_memory">Cancel</button>
-                <.button type="submit" variant="primary" id="save-memory">Save memory</.button>
+                <.button
+                  type="submit"
+                  variant="primary"
+                  id="save-memory"
+                  disabled={@memory_vault?}
+                >
+                  Save memory
+                </.button>
               </div>
             </form>
           </Layouts.panel>

@@ -3,7 +3,7 @@ defmodule Canopy.Templates.ImportTest do
 
   import Mox
 
-  alias Canopy.{Agents, Channels, Memory, Playbooks, Schedules, Teams}
+  alias Canopy.{Agents, Channels, Playbooks, Schedules, Teams, Vault}
   alias Canopy.Agents.Agent
   alias Canopy.Fixtures
   alias Canopy.OpenCode.ClientMock, as: OC
@@ -11,6 +11,7 @@ defmodule Canopy.Templates.ImportTest do
   alias Canopy.Templates.Import.{Item, Plan}
 
   setup :verify_on_exit!
+  setup :vault
 
   # every engine registered, whatever config.exs has yet
   setup do
@@ -44,10 +45,12 @@ defmodule Canopy.Templates.ImportTest do
   end
 
   defp item(%Plan{items: [item]}), do: item
+
+  defp notes(agent), do: Vault.list([{:agent, agent.id}], sort: :slug).notes
   defp item(%Plan{items: items}, name), do: Enum.find(items, &(&1.name == name))
 
   defp counts do
-    for schema <- [Agent, Canopy.Teams.Team, Canopy.Playbooks.Playbook, Canopy.Memory.AgentMemory],
+    for schema <- [Agent, Canopy.Teams.Team, Canopy.Playbooks.Playbook, Canopy.Vault.Note],
         do: Repo.aggregate(schema, :count)
   end
 
@@ -215,14 +218,73 @@ defmodule Canopy.Templates.ImportTest do
 
       agent = Agents.get_by_name("fresh")
       assert agent.system_prompt == "Prompt."
-      assert Memory.get(agent.id) == "Knows things."
+      assert [%{title: "Knows things."} = note] = notes(agent)
+      assert {:ok, %{note: %{body: "Knows things.\n"}}} = Vault.get({:agent, agent.id}, note.slug)
+    end
+
+    test "exported memory round-trips: slugs, subheadings, links, tags, pins, descriptions" do
+      source = Fixtures.agent_fixture(%{name: "source"})
+      scope = {:agent, source.id}
+
+      _ =
+        note_fixture(%{
+          scope: scope,
+          slug: "prefs",
+          title: "Preferences",
+          body: "Short answers.\n\n## Detail\n\nSee [[e2e-gotchas]].",
+          tags: ["style"],
+          pinned: true
+        })
+
+      _ =
+        note_fixture(%{
+          scope: scope,
+          slug: "e2e-gotchas",
+          description: "One run at a time",
+          body: "2026-10-04: ports are shared."
+        })
+
+      {_, text} = Canopy.Templates.export_agent(source, memory: true)
+      text = String.replace(text, "name: source", "name: copy")
+
+      assert {:ok, summary} = Import.apply(plan(text))
+      assert Import.summary_text(summary) == "Imported @copy."
+      copy = {:agent, Agents.get_by_name("copy").id}
+
+      assert {:ok, %{note: prefs}} = Vault.get(copy, "prefs")
+      assert prefs.title == "Preferences"
+      assert prefs.tags == ["style"]
+      assert prefs.pinned
+      assert prefs.body == "Short answers.\n\n## Detail\n\nSee [[e2e-gotchas]].\n"
+
+      assert {:ok, %{note: gotchas}} = Vault.get(copy, "e2e-gotchas")
+      assert gotchas.description == "One run at a time"
+      assert gotchas.body == "2026-10-04: ports are shared.\n"
+      assert Vault.dangling(prefs) == []
+      assert length(notes(Agents.get_by_name("copy"))) == 2
+    end
+
+    test "notes that can't be written are named in the summary" do
+      big = String.duplicate("x", 1_600)
+
+      text =
+        template(
+          "pinner",
+          "memory: included",
+          "P.\n<!-- canopy:memory -->\n<!-- canopy:note big -->\n---\npinned: true\n---\n#{big}"
+        )
+
+      assert {:ok, summary} = Import.apply(plan(text))
+
+      assert Import.summary_text(summary) ==
+               "Imported @pinner; these notes weren't written: @pinner's [[big]] (over the pinned budget)."
     end
 
     test "memory can be left out of a new agent" do
       text = template("forgetful", "memory: included", "P.\n<!-- canopy:memory -->\nSecret.")
       plan = plan(text)
       assert {:ok, _} = Import.apply(plan, %{item(plan).id => %{"memory" => "skip"}})
-      assert Memory.get(Agents.get_by_name("forgetful").id) == ""
+      assert notes(Agents.get_by_name("forgetful")) == []
     end
 
     test "rename creates a second agent and leaves the first alone" do
@@ -244,7 +306,7 @@ defmodule Canopy.Templates.ImportTest do
           when: "1h"
         })
 
-      {:ok, _} = Memory.put(agent.id, "Old memory.")
+      _ = note_fixture(%{scope: {:agent, agent.id}, slug: "old-memory", body: "Old memory."})
 
       text =
         template(
@@ -265,7 +327,7 @@ defmodule Canopy.Templates.ImportTest do
       assert replaced.system_prompt == "New prompt."
       assert Enum.any?(Channels.members(channel), &(&1.id == agent.id))
       assert Schedules.get(schedule.id).agent_id == agent.id
-      assert Memory.get(agent.id) == "Old memory."
+      assert Enum.map(notes(agent), & &1.slug) == ["old-memory"]
 
       # choosing to append the memory
       plan =
@@ -276,7 +338,7 @@ defmodule Canopy.Templates.ImportTest do
                  item(plan).id => %{"action" => "replace", "memory" => "append"}
                })
 
-      assert Memory.get(agent.id) == "Old memory.\n\nMore."
+      assert Enum.map(notes(agent), & &1.slug) |> Enum.sort() == ["more", "old-memory"]
     end
 
     test "replace keeps a deactivated agent deactivated, with a notice" do

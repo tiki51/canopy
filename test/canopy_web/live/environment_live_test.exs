@@ -72,12 +72,14 @@ defmodule CanopyWeb.EnvironmentLiveTest do
     end
   end
 
+  # The seed runs in a task that takes about 100 ms alone and more under the
+  # full suite, so render_async gets longer than its 100 ms default.
   describe "rerun seeder" do
     test "lists what it created, then that nothing was missing", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/settings")
 
       view |> element("#rerun-seeder") |> render_click()
-      html = render_async(view)
+      html = render_async(view, 2_000)
 
       assert has_element?(view, "#seed-result[role=status]")
       assert html =~ "Created #{length(Seeds.agent_names()) + 4}"
@@ -90,7 +92,7 @@ defmodule CanopyWeb.EnvironmentLiveTest do
       refute has_element?(view, "#rerun-seeder[disabled]")
 
       view |> element("#rerun-seeder") |> render_click()
-      render_async(view)
+      render_async(view, 2_000)
 
       assert has_element?(
                view,
@@ -105,7 +107,7 @@ defmodule CanopyWeb.EnvironmentLiveTest do
       {:ok, view, _html} = live(conn, ~p"/settings")
 
       view |> element("#rerun-seeder") |> render_click()
-      render_async(view)
+      render_async(view, 2_000)
 
       assert has_element?(
                view,
@@ -116,7 +118,7 @@ defmodule CanopyWeb.EnvironmentLiveTest do
       refute has_element?(view, "#seed-result .badge", "team @bugfix-team")
 
       view |> element("#rerun-seeder") |> render_click()
-      render_async(view)
+      render_async(view, 2_000)
 
       assert has_element?(view, "#seed-result", "Nothing added.")
       assert has_element?(view, "#seed-result #seed-skipped", "team @bugfix-team")
@@ -128,7 +130,7 @@ defmodule CanopyWeb.EnvironmentLiveTest do
       {:ok, view, _html} = live(conn, ~p"/settings")
 
       view |> element("#rerun-seeder") |> render_click()
-      render_async(view)
+      render_async(view, 2_000)
 
       assert has_element?(view, "#seed-result.alert-error", "The seeder stopped: agent @designer")
       assert has_element?(view, "#seed-result", "Anything created before that is kept.")

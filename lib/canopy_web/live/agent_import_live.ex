@@ -505,7 +505,11 @@ defmodule CanopyWeb.AgentImportLive do
   defp action_text(_item, :replace), do: "Replace"
   defp action_text(_item, :skip), do: "Skip"
 
-  defp memory_options(%Item{choice: %{action: :replace}}) do
+  # With the vault on, a template's memory is a list of notes (an old one's
+  # text is split into notes on import), so the choices count notes; with it
+  # off it is one document, as before the vault.
+  defp memory_options(%Item{choice: %{action: :replace}, memory: memory})
+       when not is_list(memory) do
     [
       {:keep, "Keep its memory"},
       {:replace, "Replace its memory"},
@@ -513,7 +517,24 @@ defmodule CanopyWeb.AgentImportLive do
     ]
   end
 
-  defp memory_options(_item), do: [{:import, "Import the memory"}, {:skip, "Leave memory out"}]
+  defp memory_options(%Item{memory: memory}) when not is_list(memory),
+    do: [{:import, "Import the memory"}, {:skip, "Leave memory out"}]
+
+  defp memory_options(%Item{choice: %{action: :replace}} = item) do
+    [
+      {:keep, "Keep its notes"},
+      {:replace, "Replace its notes with #{notes_label(item.memory)}"},
+      {:append, "Add #{notes_label(item.memory)}"}
+    ]
+  end
+
+  defp memory_options(item),
+    do: [{:import, "Import #{notes_label(item.memory)}"}, {:skip, "Leave its notes out"}]
+
+  defp notes_label(notes) when is_list(notes),
+    do: "#{length(notes)} #{if length(notes) == 1, do: "note", else: "notes"}"
+
+  defp notes_label(_memory), do: "its memory"
 
   defp member_name(%{resolved: {_, name}}), do: name
   defp member_name(%{name: name}), do: name

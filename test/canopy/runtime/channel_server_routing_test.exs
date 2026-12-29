@@ -16,9 +16,13 @@ defmodule Canopy.Runtime.ChannelServerRoutingTest do
 
   @big %{providerID: "opencode", modelID: "big"}
   @small %{providerID: "opencode", modelID: "small"}
-  # every Canopy tool, less the personal assistant's
+  # every Canopy tool, less the personal assistant's and (the vault off) the
+  # memory vault's
   @agent_tools Map.put(
-                 Map.new(Canopy.MCP.Server.assistant_only_tools(), &{"canopy_#{&1}", false}),
+                 Map.new(
+                   Canopy.MCP.Server.assistant_only_tools() ++ Canopy.MCP.Server.vault_tools(),
+                   &{"canopy_#{&1}", false}
+                 ),
                  "canopy_*",
                  true
                )

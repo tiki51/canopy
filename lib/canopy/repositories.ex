@@ -50,6 +50,8 @@ defmodule Canopy.Repositories do
 
     with {:ok, changeset} <- ensure_git(changeset),
          {:ok, repository} <- Repo.insert(changeset) do
+      # its folder in the memory vault, fixed from now on
+      repository = %{repository | vault_folder: Canopy.Vault.Location.repo_folder(repository)}
       # best effort: the notes workspace and the identity plugin are conveniences
       Canopy.Notes.ensure_workspace(repository.path)
       Canopy.MCP.ensure_project_plugin(repository.path)

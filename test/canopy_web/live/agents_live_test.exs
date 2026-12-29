@@ -210,27 +210,6 @@ defmodule CanopyWeb.AgentsLiveTest do
       assert {:error, {:live_redirect, %{to: "/agents"}}} = live(conn, ~p"/agents/agt_nope")
     end
 
-    test "the memory panel shows, edits, and follows the agent's own writes", %{conn: conn} do
-      agent = Fixtures.agent_fixture(%{name: "remember"})
-      {:ok, view, _html} = live(conn, ~p"/agents/#{agent.id}")
-      assert has_element?(view, "#agent-memory-empty")
-
-      view |> element("#edit-memory") |> render_click()
-
-      view
-      |> form("#memory-form", memory: "## 2026-09-10\n- **loves** small PRs")
-      |> render_submit()
-
-      assert has_element?(view, "#agent-memory strong", "loves")
-      assert Canopy.Memory.get(agent.id) =~ "small PRs"
-      refute has_element?(view, "#memory-form")
-
-      # the agent writes through the context (as the tool does): the page follows
-      {:ok, _} = Canopy.Memory.append(agent.id, "- payments.py is the worker")
-      assert has_element?(view, "#agent-memory", "payments.py is the worker")
-      assert has_element?(view, "#agent-memory-panel", "updated")
-    end
-
     test "the page shows the model's price and the agent's spend", %{conn: conn} do
       %{channel: channel, agent: agent} = Fixtures.scenario()
 
@@ -1160,6 +1139,113 @@ defmodule CanopyWeb.AgentsLiveTest do
                "#agent-fallback-value a[href='/settings#claude-panel']",
                "default"
              )
+    end
+  end
+
+  describe "the agent page's memory panel" do
+    setup [:vault, :vault_on]
+
+    test "lists pinned notes, then the latest, and links into /memory", %{conn: conn} do
+      agent = Fixtures.agent_fixture(%{name: "remember"})
+      {:ok, view, _html} = live(conn, ~p"/agents/#{agent.id}")
+      assert has_element?(view, "#agent-memory-empty", "No notes yet")
+      assert has_element?(view, "#agent-memory-total", "0 notes")
+      # the description sits under the header row, full width, not squeezed beside it
+      assert has_element?(
+               view,
+               "#agent-memory-panel > div:last-child > #agent-memory-about",
+               "ride in every prompt"
+             )
+
+      refute has_element?(view, "#agent-memory-panel > div:first-child", "ride in every prompt")
+
+      assert has_element?(
+               view,
+               ~s(#agent-memory-open[href="/memory?scope=agent&agent=#{agent.id}"])
+             )
+
+      # the old editor is gone
+      refute has_element?(view, "#edit-memory")
+      refute has_element?(view, "#memory-form")
+
+      pinned =
+        note_fixture(%{
+          scope: {:agent, agent.id},
+          slug: "steven-prefs",
+          title: "Steven prefers small PRs",
+          body: "Small PRs.",
+          pinned: true
+        })
+
+      for i <- 1..6 do
+        note_fixture(%{scope: {:agent, agent.id}, slug: "note-#{i}", title: "Note #{i}"})
+      end
+
+      # the agent's writes reach the page through the vault's broadcasts
+      assert has_element?(view, "#agent-memory", "Steven prefers small PRs")
+      assert has_element?(view, "#agent-memory-total", "7 notes")
+      # the pinned one, then the five latest
+      assert view
+             |> element("#agent-memory")
+             |> render()
+             |> LazyHTML.from_fragment()
+             |> LazyHTML.query("li")
+             |> Enum.count() == 6
+
+      assert has_element?(
+               view,
+               ~s(#agent-note-#{pinned.id}[href="/memory?vault=agent%3A#{agent.id}&note=steven-prefs"])
+             )
+
+      # another agent's note doesn't show here
+      other = Fixtures.agent_fixture(%{name: "elsewhere"})
+      note_fixture(%{scope: {:agent, other.id}, slug: "theirs", title: "Not mine"})
+      _ = render(view)
+      refute has_element?(view, "#agent-memory", "Not mine")
+    end
+  end
+
+  # The vault is experimental and off by default: the page is as before it.
+  describe "the agent page's memory panel, vault off" do
+    setup [:vault, :vault_off]
+
+    test "the memory panel shows, edits, and follows the agent's own writes", %{conn: conn} do
+      agent = Fixtures.agent_fixture(%{name: "remember"})
+      {:ok, view, _html} = live(conn, ~p"/agents/#{agent.id}")
+      assert has_element?(view, "#agent-memory-empty")
+      refute has_element?(view, "#agent-memory-open")
+      refute has_element?(view, "#agent-memory-total")
+
+      view |> element("#edit-memory") |> render_click()
+
+      view
+      |> form("#memory-form", memory: "## 2026-09-10\n- **loves** small PRs")
+      |> render_submit()
+
+      assert has_element?(view, "#agent-memory strong", "loves")
+      assert Canopy.Memory.get(agent.id) =~ "small PRs"
+      refute has_element?(view, "#memory-form")
+
+      # the agent writes through the context (as the tool does): the page follows
+      {:ok, _} = Canopy.Memory.append(agent.id, "- payments.py is the worker")
+      assert has_element?(view, "#agent-memory", "payments.py is the worker")
+      assert has_element?(view, "#agent-memory-panel", "updated")
+    end
+
+    test "switching the vault on and off swaps the panel in place", %{conn: conn} do
+      agent = Fixtures.agent_fixture(%{name: "swapper"})
+      {:ok, _} = Canopy.Memory.put(agent.id, "- Old memory.")
+      {:ok, view, _html} = live(conn, ~p"/agents/#{agent.id}")
+      assert has_element?(view, "#agent-memory", "Old memory.")
+
+      {:ok, _} = Canopy.Vault.set_enabled(true)
+      assert has_element?(view, "#agent-memory-open")
+      refute has_element?(view, "#edit-memory")
+
+      {:ok, _} = Canopy.Vault.set_enabled(false)
+      assert has_element?(view, "#edit-memory")
+      assert has_element?(view, "#agent-memory", "Old memory.")
+      refute has_element?(view, "#agent-memory-open")
     end
   end
 end

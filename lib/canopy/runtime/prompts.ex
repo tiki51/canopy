@@ -15,6 +15,21 @@ defmodule Canopy.Runtime.Prompts do
   """
   def default_preamble, do: @default_preamble
 
+  # With the memory vault on (`Canopy.Vault.enabled?/0`), the two paragraphs
+  # about memory and the repository's notes say how notes work instead. Swapped
+  # in the user's preamble too, when it still has them as shipped.
+  @vault_paragraphs [
+    {"Your memory follows you across repositories and channels; Canopy keeps it and puts it in every prompt. Before you finish a turn in which you learned something lasting (how a codebase works, a decision and why, a person's preference, something that bit you), call `canopy_memory_write`. Keep it short and current, date entries with `## YYYY-MM-DD` headings, and replace the whole thing with a pruned version when it grows stale.",
+     "Your memory is a set of small notes, one fact each, kept in Canopy's memory vault (Markdown files the user can also open in Obsidian). Your own notes follow you across repositories and channels; the team's notes are shared by every agent. Find notes with `canopy_memory_search` and open one with `canopy_memory_get` (`[[note]]` names a note; `[[team/x]]` or `[[repos/<folder>/x]]` reaches another scope). Before you finish a turn in which you learned something lasting (how a codebase works, a decision and why, a person's preference, something that bit you), save it with `canopy_memory_note_write`: update the note it belongs in, or create a new one with a clear title and a one-line description, and link related notes with `[[note]]`. Keep each note short and current; mark an outdated one with `superseded_by` rather than leaving it to mislead. Write notes through the tool, not by editing the files, so each change carries your name."},
+    {"The team also keeps shared notes about this repository at `{{notes_path}}`, outside the source tree and outside git; Canopy puts them in every prompt of every agent working here. When you learn something all of them need (a convention, how to run or test things, a decision that stuck), add it with `canopy_notes_write`, dated the same way; what only you need goes in your memory. Each wake prompt ends with the current time.",
+     "This repository has notes of its own, shared by every agent working here, in the vault folder `{{notes_path}}`. When you learn something all of them need (a convention, how to run or test things, a decision that stuck), write it with `canopy_memory_note_write` and `scope: \"repo\"`; what only you need goes in your own notes, and what every agent anywhere needs in `scope: \"team\"`. Each wake prompt ends with the current time."}
+  ]
+
+  for {paragraph, _} <- @vault_paragraphs do
+    unless String.contains?(@default_preamble, paragraph),
+      do: raise("collaboration.md no longer has the paragraph the vault swaps: " <> paragraph)
+  end
+
   @doc "The variables a preamble may use, for the Settings page to list."
   def preamble_variables,
     do: ~w(display_name name role channel repository_path notes_path notes
@@ -22,11 +37,17 @@ defmodule Canopy.Runtime.Prompts do
            channel_brief)
 
   # The user's text when Settings carries one, otherwise what Canopy ships.
-  defp preamble do
-    case Canopy.Settings.get().collaboration_prompt do
-      text when is_binary(text) and text != "" -> text
-      _ -> @default_preamble
-    end
+  defp preamble(vault?) do
+    text =
+      case Canopy.Settings.get().collaboration_prompt do
+        text when is_binary(text) and text != "" -> text
+        _ -> @default_preamble
+      end
+
+    if vault?,
+      do:
+        Enum.reduce(@vault_paragraphs, text, fn {old, new}, t -> String.replace(t, old, new) end),
+      else: text
   end
 
   @doc """
@@ -34,12 +55,17 @@ defmodule Canopy.Runtime.Prompts do
   agent's role prompt. The channel's brief goes in through `{{channel_brief}}`,
   or right after a custom preamble that leaves it out.
   """
-  def system(agent, channel, repository, others \\ []) do
+  def system(agent, channel, repository, others \\ [], memory \\ nil) do
     brief = brief_block(channel)
+    vault? = Canopy.Vault.enabled?()
+    memory = memory || memory_blocks(vault?, agent, repository)
 
     vars = %{
       "other_repositories" => other_repositories(others, repository),
-      "memory" => Canopy.Memory.for_prompt(Map.get(agent, :id)),
+      # with the vault on, rendered once per session and passed in
+      # (Canopy.Vault.Prompt), so a note written meanwhile never changes the
+      # cached prefix
+      "memory" => Map.get(memory, "memory", ""),
       # the clock lives in wake prompts (below), so the system text stays
       # byte-identical between prompts and caches as a stable prefix
       "display_name" => agent.display_name || agent.name,
@@ -50,15 +76,15 @@ defmodule Canopy.Runtime.Prompts do
       "engine_notes" => engine_notes(agent),
       "channel" => channel.name,
       "repository_path" => repository.path,
-      "notes_path" => Canopy.Notes.shared_path(repository.path),
-      "notes" => Canopy.Notes.for_prompt(repository.path),
+      "notes_path" => notes_path(vault?, repository),
+      "notes" => Map.get(memory, "notes", ""),
       # changes only when the library does, so the prefix still caches
       "playbooks" => Canopy.Playbooks.for_prompt(),
       # likewise only when the brief does: no timestamp, no editor
       "channel_brief" => brief
     }
 
-    template = preamble()
+    template = preamble(vault?)
 
     template =
       cond do
@@ -78,6 +104,40 @@ defmodule Canopy.Runtime.Prompts do
       nil -> preamble
       "" -> preamble
       role_prompt -> preamble <> "\n\n" <> String.trim(role_prompt)
+    end
+  end
+
+  # The vault off: the agent's memory document and the repository's NOTES.md.
+  # On: a fresh render, for callers with no session (the stored blocks are
+  # `Canopy.Vault.Prompt.blocks/2`, kept on the session).
+  defp memory_blocks(false, agent, repository) do
+    %{
+      "memory" => Canopy.Memory.for_prompt(Map.get(agent, :id)),
+      "notes" => Canopy.Notes.for_prompt(repository.path)
+    }
+  end
+
+  defp memory_blocks(true, agent, repository), do: Canopy.Vault.Prompt.blocks(agent, repository)
+
+  defp notes_path(false, repository), do: Canopy.Notes.shared_path(repository.path)
+
+  # The repository's folder in the vault.
+  defp notes_path(true, %Canopy.Repositories.Repository{} = repository) do
+    Path.join([Canopy.Vault.dir(), "repos", Canopy.Vault.Location.repo_folder(repository)]) <> "/"
+  end
+
+  defp notes_path(true, _repository), do: ""
+
+  @doc """
+  The wake prompt's memory lines (the delta of others' notes, and recall),
+  placed before the closing time line when the text has one.
+  """
+  def with_memory(text, ""), do: text
+
+  def with_memory(text, memory) do
+    case Regex.run(~r/\A(.*?)(\n?The time now is [^\n]*\n?)\z/s, text) do
+      [_, before, time] -> before <> "\n" <> memory <> "\n" <> time
+      nil -> text <> "\n" <> memory <> "\n"
     end
   end
 

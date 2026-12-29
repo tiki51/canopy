@@ -39,6 +39,14 @@ defmodule CanopyWeb.Markdown do
       when an agent or team is called `here`, because it woke nobody.
     * `hardbreaks: false` joins soft-wrapped lines, as a Markdown file
       means them (a playbook's text); messages keep the default, `true`.
+    * `notes: resolver` turns `[[note]]`, `[[note#heading]]` and
+      `[[note|label]]` outside code and links into chips that open the note
+      in the memory vault. `resolver` takes the target as written (a bare
+      name or Obsidian path form, `team/x`) and returns `{:ok, link}` or
+      `:error` (`&Canopy.Vault.resolve(&1, context)`). A target that doesn't
+      resolve shows dashed. Without it, `[[x]]` stays text.
+    * `note_missing: :new` makes a target that doesn't resolve a link that
+      creates the note (the vault's own pages) instead of a dashed span.
   """
   @spec to_html(term, keyword) :: String.t()
   def to_html(body, opts \\ [])
@@ -57,6 +65,7 @@ defmodule CanopyWeb.Markdown do
     |> restrict_images()
     |> open_links_in_new_tab()
     |> link_channels(Keyword.get(opts, :channels, %{}))
+    |> link_notes(body, opts)
   end
 
   def to_html(_, _opts), do: ""
@@ -80,14 +89,18 @@ defmodule CanopyWeb.Markdown do
   nothing is linked as a mention or channel. Raw HTML is still escaped and
   remote images still become links. Links open in a new tab, except `#…`
   links within the document (the viewer's hook scrolls to those).
+
+  Takes `to_html/2`'s `notes:` and `note_missing:` options (a vault note's
+  page renders its `[[links]]` as chips).
   """
-  @spec document_html(String.t()) :: String.t()
-  def document_html(text) when is_binary(text) do
+  @spec document_html(String.t(), keyword) :: String.t()
+  def document_html(text, opts \\ []) when is_binary(text) do
     text
     |> MDEx.to_html!(@doc_mdex_opts)
     |> highlight_fences(byte_size(text) <= CanopyWeb.Highlight.max_bytes())
     |> restrict_images()
     |> open_links_in_new_tab(skip_fragments: true)
+    |> link_notes(text, opts)
   end
 
   @fence_regex ~r/<pre><code(?: class="language-([^"]*)")?>(.*?)<\/code><\/pre>/s
@@ -369,6 +382,111 @@ defmodule CanopyWeb.Markdown do
       end
     end)
   end
+
+  @note_regex ~r/\[\[([^\[\]|#]+)(#[^\[\]|]+)?(?:\|([^\[\]]+))?\]\]/u
+
+  @doc false
+  def note_class, do: "note-chip rounded bg-info/10 px-1 font-medium text-info no-underline"
+
+  @doc false
+  def missing_note_class,
+    do: "rounded border border-dashed border-base-content/30 px-1 text-base-content/60"
+
+  # `[[note]]` outside code and links becomes a chip (`notes:` option). The
+  # source is checked for `[[` first, so most messages skip the walk. Text
+  # tokens are entity-escaped; a token holding `[[` is unescaped, matched,
+  # and every piece escaped again, so a target with `&` or `'` resolves as
+  # typed and nothing from a title or alias reaches the page unescaped.
+  defp link_notes(html, source, opts) do
+    case Keyword.get(opts, :notes) do
+      resolver when is_function(resolver, 1) ->
+        if String.contains?(source, "[["),
+          do: walk_notes(html, resolver, Keyword.get(opts, :note_missing)),
+          else: html
+
+      _ ->
+        html
+    end
+  end
+
+  defp walk_notes(html, resolver, missing) do
+    {out, _depth} =
+      @tag_regex
+      |> Regex.split(html, include_captures: true)
+      |> Enum.reduce({[], 0}, fn
+        "<code" <> _ = tag, {acc, depth} -> {[tag | acc], depth + 1}
+        "</code" <> _ = tag, {acc, depth} -> {[tag | acc], max(depth - 1, 0)}
+        "<a " <> _ = tag, {acc, depth} -> {[tag | acc], depth + 1}
+        "</a" <> _ = tag, {acc, depth} -> {[tag | acc], max(depth - 1, 0)}
+        "<" <> _ = tag, {acc, depth} -> {[tag | acc], depth}
+        text, {acc, 0} -> {[note_refs(text, resolver, missing) | acc], 0}
+        text, {acc, depth} -> {[text | acc], depth}
+      end)
+
+    out |> Enum.reverse() |> IO.iodata_to_binary()
+  end
+
+  defp note_refs(text, resolver, missing) do
+    if String.contains?(text, "[[") do
+      raw = unescape(text)
+
+      @note_regex
+      |> Regex.split(raw, include_captures: true)
+      |> Enum.map_join(fn part ->
+        case Regex.run(@note_regex, part) do
+          [^part | groups] -> note_chip(groups, resolver, missing)
+          _ -> escape(part)
+        end
+      end)
+    else
+      text
+    end
+  end
+
+  defp note_chip(groups, resolver, missing) do
+    [target | rest] = groups
+    heading = Enum.at(rest, 0, "")
+    alias_text = Enum.at(rest, 1, "")
+    target = String.trim(target)
+
+    case resolver.(target) do
+      {:ok, link} ->
+        label = if alias_text != "", do: alias_text, else: link[:title] || link.slug
+        href = CanopyWeb.MemoryLive.note_path(link.scope, link.slug) <> anchor(heading)
+
+        ~s(<a href="#{escape(href)}" data-phx-link="redirect" data-phx-link-state="push" class="#{note_class()}">) <>
+          escape(label) <> "</a>"
+
+      _ ->
+        label = escape(if alias_text != "", do: alias_text, else: target)
+
+        if missing == :new do
+          href = CanopyWeb.MemoryLive.new_path(target)
+
+          ~s(<a href="#{escape(href)}" data-phx-link="redirect" data-phx-link-state="push" class="#{missing_note_class()}" title="No note [[#{escape(target)}]] yet: create it">) <>
+            label <> "</a>"
+        else
+          ~s(<span class="#{missing_note_class()}" title="No note [[#{escape(target)}]]">) <>
+            label <> "</span>"
+        end
+    end
+  end
+
+  # `[[x#Some heading]]` → `#doc-some-heading`, the id document_html gives it.
+  defp anchor(""), do: ""
+
+  defp anchor("#" <> heading) do
+    id =
+      heading
+      |> String.trim()
+      |> String.downcase()
+      |> String.replace(~r/[^\p{L}\p{N}\s_-]/u, "")
+      |> String.replace(~r/\s/u, "-")
+
+    if id == "", do: "", else: "#doc-" <> id
+  end
+
+  defp escape(text), do: text |> Phoenix.HTML.html_escape() |> Phoenix.HTML.safe_to_string()
 
   # `skip_fragments: true` leaves `#…` links alone (in-document anchors).
   defp open_links_in_new_tab(html, opts \\ []) do

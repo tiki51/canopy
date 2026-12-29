@@ -4,12 +4,13 @@ defmodule CanopyWeb.AgentImportLiveTest do
   import Mox
   import Phoenix.LiveViewTest
 
-  alias Canopy.{Agents, Memory}
+  alias Canopy.{Agents, Vault}
   alias Canopy.Fixtures
   alias Canopy.OpenCode.ClientMock, as: OC
   alias Canopy.Templates.{AgentTemplate, Bundle}
 
   setup :set_mox_global
+  setup [:vault, :vault_on]
 
   setup do
     stub(OC, :providers, fn _opts ->
@@ -82,7 +83,7 @@ defmodule CanopyWeb.AgentImportLiveTest do
 
   test "a taken name: rename by default, or replace, or skip", %{conn: conn} do
     existing = Fixtures.agent_fixture(%{name: "taken", role: "Original"})
-    {:ok, _} = Memory.put(existing.id, "Kept.")
+    _ = note_fixture(%{scope: {:agent, existing.id}, slug: "kept", body: "Kept."})
 
     {:ok, view, _html} = live(conn, ~p"/agents/import")
     upload(view, "taken.md", template("taken"))
@@ -112,7 +113,7 @@ defmodule CanopyWeb.AgentImportLiveTest do
     assert flash["info"] == "Replaced @taken."
     replaced = Agents.get!(existing.id)
     assert replaced.role == "Imported role"
-    assert Memory.get(existing.id) == "Kept."
+    assert [%{slug: "kept"}] = Vault.list([{:agent, existing.id}]).notes
   end
 
   test "rename with a typed name", %{conn: conn} do

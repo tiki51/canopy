@@ -48,7 +48,11 @@ defmodule CanopyWeb.SettingsLive do
   @impl true
   def mount(_params, _session, socket) do
     setting = Settings.get()
-    if connected?(socket), do: Settings.subscribe()
+
+    if connected?(socket) do
+      Settings.subscribe()
+      Canopy.Vault.subscribe()
+    end
 
     {:ok,
      socket
@@ -87,6 +91,11 @@ defmodule CanopyWeb.SettingsLive do
      |> assign(:files_limit, Canopy.Documents.max_bytes())
      |> assign(:files_count, Canopy.Documents.count())
      |> assign(:files_bytes, Canopy.Documents.total_bytes())
+     |> assign(:memory_form, memory_form(setting))
+     |> assign(:vault_error, nil)
+     |> assign(:vault_attempt, 0)
+     |> assign(:vault_refresh?, false)
+     |> assign_vault_switch()
      |> assign(:seed, nil)
      |> assign(:reset_result, nil)
      # Nav subscribed this process before this mount, so a step broadcast
@@ -111,6 +120,123 @@ defmodule CanopyWeb.SettingsLive do
   end
 
   defp reset_result(_id), do: nil
+
+  defp memory_form(setting), do: to_form(Settings.change(setting), id: "memory-settings-form")
+
+  defp vault_error(reason) when is_binary(reason), do: reason
+  defp vault_error(reason), do: "Couldn't switch the memory vault: #{inspect(reason)}"
+
+  @import_retry "Turning the vault off and on again retries the import."
+
+  defp import_error(:read_only),
+    do:
+      "The vault is on, but the old memory wasn't imported: another Canopy is using the vault folder. " <>
+        @import_retry
+
+  defp import_error({:io, message}),
+    do: "The vault is on, but the old memory wasn't imported: #{message}. " <> @import_retry
+
+  defp import_error(reason) when is_binary(reason),
+    do: "The vault is on, but the old memory wasn't imported: #{reason}. " <> @import_retry
+
+  defp import_error(reason),
+    do:
+      "The vault is on, but the old memory wasn't imported: #{inspect(reason)}. " <> @import_retry
+
+  defp switch_vault(socket, true) do
+    case Canopy.Vault.enable() do
+      {:ok, setting, {:ok, _imported}} -> vault_switched(socket, setting, nil)
+      {:ok, setting, {:error, reason}} -> vault_switched(socket, setting, import_error(reason))
+      {:error, reason} -> vault_refused(socket, reason)
+    end
+  end
+
+  defp switch_vault(socket, false) do
+    case Canopy.Vault.set_enabled(false) do
+      {:ok, setting} -> vault_switched(socket, setting, nil)
+      {:error, reason} -> vault_refused(socket, reason)
+    end
+  end
+
+  defp vault_switched(socket, setting, error) do
+    socket
+    |> assign(:setting, setting)
+    |> assign(:memory_form, memory_form(setting))
+    |> assign(:vault_error, error)
+    |> assign_vault_switch()
+  end
+
+  # Forced on, the line under the switch already says why; the box going
+  # back is the whole answer.
+  defp vault_refused(socket, reason) do
+    error = if Canopy.Vault.forced?(), do: nil, else: vault_error(reason)
+    socket |> assign(:vault_error, error) |> assign_vault_switch()
+  end
+
+  # The switch shows whether the vault is on (`Vault.enabled?/0`, which
+  # `CANOPY_MEMORY_VAULT=1` forces), not what the settings row says.
+  defp assign_vault_switch(socket) do
+    on? = Canopy.Vault.enabled?()
+
+    socket
+    |> assign(:memory_vault?, on?)
+    |> assign(:vault_forced?, Canopy.Vault.forced?())
+    |> assign(
+      :vault_form,
+      to_form(%{"memory_vault" => on?}, as: :setting, id: "memory-vault-form")
+    )
+    |> assign_vault()
+  end
+
+  # Off, the panel shows only the switch, so the vault isn't read at all.
+  defp assign_vault(%{assigns: %{memory_vault?: false}} = socket) do
+    socket
+    |> assign(:vault_dir, Canopy.Vault.dir())
+    |> assign(:vault_stats, nil)
+    |> assign(:vault_import?, false)
+    |> assign(:vault_read_only?, false)
+  end
+
+  defp assign_vault(socket) do
+    stats = Canopy.Vault.stats()
+
+    socket
+    |> assign(:vault_dir, stats.dir)
+    |> assign(:vault_stats, stats)
+    |> assign(:vault_import?, stats.pending_import?)
+    |> assign(:vault_read_only?, Canopy.Vault.Lock.read_only?(stats.dir))
+  end
+
+  # "agents 160 · repos 48 · team 6"
+  defp vault_breakdown(by_scope) do
+    by_kind =
+      Enum.reduce(by_scope, %{}, fn
+        {{kind, _id}, %{notes: n}}, acc -> Map.update(acc, kind, n, &(&1 + n))
+        {:team, %{notes: n}}, acc -> Map.update(acc, :team, n, &(&1 + n))
+        _other, acc -> acc
+      end)
+
+    [agent: "agents", repo: "repos", team: "team"]
+    |> Enum.filter(fn {kind, _} -> Map.get(by_kind, kind, 0) > 0 end)
+    |> Enum.map_join(" · ", fn {kind, label} -> "#{label} #{by_kind[kind]}" end)
+  end
+
+  # A vault warning, its `backticked` parts (a command, an env var) as code.
+  defp warning_html(text) do
+    code = ~r/`[^`\n]+`/
+
+    code
+    |> Regex.split(text, include_captures: true)
+    |> Enum.map(fn part ->
+      if Regex.match?(~r/\A`[^`\n]+`\z/, part),
+        do: ["<code>", escape(String.slice(part, 1..-2//1)), "</code>"],
+        else: escape(part)
+    end)
+    |> IO.iodata_to_binary()
+    |> Phoenix.HTML.raw()
+  end
+
+  defp escape(text), do: text |> Phoenix.HTML.html_escape() |> Phoenix.HTML.safe_to_string()
 
   @impl true
   # The section on screen (the .SettingsSection hook), for the assistant: in
@@ -586,6 +712,58 @@ defmodule CanopyWeb.SettingsLive do
     end
   end
 
+  # -- Memory ------------------------------------------------------------------
+
+  # Settings → Memory → "Memory vault (experimental)". Turning it on imports
+  # the old memory, so a failed import is said beside the switch, as is a
+  # refusal. `vault_attempt` changes the checkbox on every flip, so a refused
+  # one is patched back to the vault's real state rather than left as clicked.
+  def handle_event("toggle_memory_vault", %{"setting" => %{"memory_vault" => value}}, socket) do
+    {:noreply, socket |> switch_vault(value == "true") |> update(:vault_attempt, &(&1 + 1))}
+  end
+
+  # Settings → Memory: the two switches save as they're flipped.
+  def handle_event("save_memory_settings", %{"setting" => params}, socket) do
+    case Settings.update(Map.take(params, ~w(memory_recall show_obsidian_links))) do
+      {:ok, setting} ->
+        {:noreply,
+         socket
+         |> assign(:setting, setting)
+         |> assign(:memory_form, memory_form(setting))
+         |> put_flash(:info, "Saved.")}
+
+      {:error, changeset} ->
+        {:noreply, assign(socket, :memory_form, to_form(changeset, id: "memory-settings-form"))}
+    end
+  end
+
+  def handle_event("reveal_vault", _params, socket) do
+    case CanopyWeb.Reveal.reveal(socket.assigns.vault_dir) do
+      :ok ->
+        {:noreply, socket}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, "Couldn't open the Finder: #{inspect(reason)}")}
+    end
+  end
+
+  # Old agent memories and NOTES.md files into this vault, now.
+  def handle_event("import_memories", _params, socket) do
+    case Canopy.Vault.import_legacy() do
+      {:ok, %{notes: n}} ->
+        {:noreply,
+         socket
+         |> assign_vault()
+         |> put_flash(:info, "Imported #{n} #{if n == 1, do: "note", else: "notes"}.")}
+
+      {:error, :read_only} ->
+        {:noreply, put_flash(socket, :error, CanopyWeb.MemoryLive.read_only_text())}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, "Couldn't import: #{inspect(reason)}")}
+    end
+  end
+
   # -- Environment -------------------------------------------------------------
 
   # The seed runs in a task, so the button stays "Seeding…" for the whole
@@ -718,6 +896,36 @@ defmodule CanopyWeb.SettingsLive do
         {:noreply, put_flash(socket, :error, EnvironmentComponents.failed_sentence(failure))}
     end
   end
+
+  # The vault was switched on or off, here or in another tab.
+  def handle_info({:memory_vault, _on?}, socket) do
+    setting = Settings.get()
+
+    {:noreply,
+     socket
+     |> assign(:setting, setting)
+     |> assign(:memory_form, memory_form(setting))
+     |> assign_vault_switch()}
+  end
+
+  # The Memory panel's counts and warnings follow the vault, read once for a
+  # burst of changes (stats reads every NOTES.md and scans for symlinks).
+  def handle_info({:vault, _change, _payload}, socket) do
+    case Application.get_env(:canopy, :memory_refresh_ms, 150) do
+      0 ->
+        {:noreply, assign_vault(socket)}
+
+      _wait when socket.assigns.vault_refresh? ->
+        {:noreply, socket}
+
+      wait ->
+        Process.send_after(self(), :refresh_vault, wait)
+        {:noreply, assign(socket, :vault_refresh?, true)}
+    end
+  end
+
+  def handle_info(:refresh_vault, socket),
+    do: {:noreply, socket |> assign(:vault_refresh?, false) |> assign_vault()}
 
   def handle_info(_message, socket), do: {:noreply, socket}
 
@@ -2093,6 +2301,163 @@ defmodule CanopyWeb.SettingsLive do
               <.link navigate={~p"/files"} class="link link-primary">Files page</.link>
             </dd>
           </dl>
+        </Layouts.panel>
+
+        <Layouts.panel
+          id="memory-panel"
+          title="Memory"
+          description="What agents remember across channels and repositories."
+        >
+          <div class="flex flex-col gap-4">
+            <.form
+              for={@vault_form}
+              id="memory-vault-form"
+              phx-change="toggle_memory_vault"
+              class="phx-change-loading:pointer-events-none"
+            >
+              <.input
+                field={@vault_form[:memory_vault]}
+                type="checkbox"
+                id="memory-vault"
+                label="Memory vault (experimental)"
+                disabled={@vault_forced?}
+                data-attempt={@vault_attempt}
+              >
+                <:help>
+                  Notes become Markdown files you can open in Obsidian, with search and no total size limit. Turning it on imports your current memory and notes; turning it off goes back to them as they were.
+                </:help>
+                <:more>
+                  <p>
+                    Notes written while it's on stay in the vault folder when you turn it off; they
+                    don't copy back into the old memory.
+                  </p>
+                  <p id="memory-vault-experimental">Experimental. Off by default.</p>
+                </:more>
+              </.input>
+              <p
+                :if={!@memory_vault?}
+                id="memory-vault-turning-on"
+                role="status"
+                class="ml-6 hidden text-xs text-base-content/60 phx-change-loading:block"
+              >
+                Turning on… importing your current memory and notes.
+              </p>
+              <p
+                :if={@vault_forced?}
+                id="memory-vault-forced"
+                class="ml-6 text-xs text-base-content/60"
+              >
+                <.icon name="hero-lock-closed" class="size-3.5 align-[-0.2em]" />
+                <code>CANOPY_MEMORY_VAULT=1</code>
+                keeps the vault on; unset it and restart Canopy to use this switch.
+              </p>
+              <p
+                :if={@vault_error}
+                id="memory-vault-error"
+                role="alert"
+                class="ml-6 text-xs text-error"
+              >
+                {@vault_error}
+              </p>
+            </.form>
+
+            <div :if={@memory_vault?} id="vault-settings" class="flex flex-col gap-4">
+              <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-6 gap-y-2 text-sm">
+                <dt class="text-base-content/60">Vault folder</dt>
+                <dd class="flex min-w-0 flex-col gap-1">
+                  <span class="flex min-w-0 flex-col items-start gap-1 sm:flex-row sm:items-center sm:gap-2">
+                    <span
+                      id="vault-dir"
+                      class="min-w-0 break-all font-mono text-xs sm:truncate sm:break-normal"
+                      title={@vault_dir}
+                    >
+                      {@vault_dir}
+                    </span>
+                    <button
+                      type="button"
+                      id="reveal-vault"
+                      class="btn btn-soft btn-xs shrink-0"
+                      phx-click="reveal_vault"
+                    >
+                      <.icon name="hero-folder-open-mini" class="size-3.5" /> Reveal in Finder
+                    </button>
+                  </span>
+                  <span class="text-xs text-base-content/60">
+                    <code>agents/</code>, <code>repos/</code> and <code>team/</code> inside.
+                    Keep it a local folder: not iCloud Drive, Dropbox, Documents or Desktop.
+                  </span>
+                </dd>
+                <dt class="text-base-content/60">Notes</dt>
+                <dd id="vault-stored">
+                  {CanopyWeb.MemoryComponents.count_label(@vault_stats.notes, @vault_stats.bytes)
+                  |> String.replace(" · ", ", ")}
+                  <span
+                    :if={vault_breakdown(@vault_stats.by_scope) != ""}
+                    class="text-xs text-base-content/60"
+                  >
+                    ({vault_breakdown(@vault_stats.by_scope)})
+                  </span>
+                  · <.link navigate={~p"/memory"} class="link link-primary">Memory page</.link>
+                </dd>
+              </dl>
+              <p :if={!@vault_stats.git?} id="vault-no-git" class="text-xs text-base-content/60">
+                History is off: install the Xcode Command Line Tools.
+              </p>
+
+              <.form
+                for={@memory_form}
+                id="memory-settings-form"
+                phx-change="save_memory_settings"
+                class="flex flex-col gap-3"
+              >
+                <.input
+                  field={@memory_form[:memory_recall]}
+                  type="checkbox"
+                  id="memory-recall"
+                  label="Suggest relevant notes when an agent wakes"
+                >
+                  <:help>
+                    Up to 3 matching notes go into the wake prompt; pinned notes are always there.
+                  </:help>
+                </.input>
+                <.input
+                  field={@memory_form[:show_obsidian_links]}
+                  type="checkbox"
+                  id="memory-obsidian-links"
+                  label="Show “Open in Obsidian” links"
+                >
+                  <:help>
+                    Open this folder as a vault in Obsidian once. Sync to your phone with Obsidian Sync.
+                  </:help>
+                </.input>
+              </.form>
+
+              <ul :if={@vault_stats.warnings != []} id="vault-warnings" class="flex flex-col gap-2">
+                <li
+                  :for={{warning, i} <- Enum.with_index(@vault_stats.warnings)}
+                  id={"vault-warning-#{i}"}
+                  role="alert"
+                  class="alert alert-warning alert-soft py-2 text-sm"
+                >
+                  <.icon name="hero-exclamation-triangle" class="size-4" />
+                  <span>{warning_html(warning)}</span>
+                </li>
+              </ul>
+              <div :if={@vault_import?}>
+                <button
+                  type="button"
+                  id="import-memories"
+                  class="btn btn-primary btn-sm"
+                  phx-click="import_memories"
+                  phx-disable-with="Importing…"
+                  disabled={@vault_read_only?}
+                  title={@vault_read_only? && "Another Canopy is using this vault"}
+                >
+                  Import old memories and NOTES.md
+                </button>
+              </div>
+            </div>
+          </div>
         </Layouts.panel>
 
         <Layouts.panel

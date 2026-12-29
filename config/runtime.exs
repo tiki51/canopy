@@ -30,8 +30,26 @@ config :canopy, CanopyWeb.Endpoint, http: [port: port]
 
 # Shared documents live next to the database by default (canopy_dev.db →
 # canopy_dev_files/). CANOPY_FILES_DIR moves them; CANOPY_MAX_UPLOAD_MB caps a file.
-if dir = System.get_env("CANOPY_FILES_DIR") do
-  config :canopy, files_dir: dir
+# Never in tests: an agent shell's inherited env must not point a test run at
+# the user's files.
+if config_env() != :test do
+  if dir = System.get_env("CANOPY_FILES_DIR") do
+    config :canopy, files_dir: dir
+  end
+
+  # The memory vault lives next to the database too (canopy_dev.db →
+  # canopy_dev_vault/); CANOPY_VAULT_DIR moves it.
+  if dir = System.get_env("CANOPY_VAULT_DIR") do
+    config :canopy, vault_dir: dir
+  end
+
+  # The vault is experimental and off until turned on in Settings → Memory,
+  # which imports the old memories and NOTES.md files the first time.
+  # CANOPY_VAULT_MIGRATE=1 turns it on at boot and imports what's pending;
+  # CANOPY_MEMORY_VAULT=1 keeps it on whatever the setting says (e2e).
+  config :canopy,
+    vault_migrate: System.get_env("CANOPY_VAULT_MIGRATE") == "1",
+    memory_vault_forced: System.get_env("CANOPY_MEMORY_VAULT") == "1"
 end
 
 if mb = System.get_env("CANOPY_MAX_UPLOAD_MB") do

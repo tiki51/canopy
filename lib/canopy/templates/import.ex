@@ -34,6 +34,7 @@ defmodule Canopy.Templates.Import do
   import Ecto.Query, warn: false
 
   alias Canopy.{Agents, Memory, Playbooks, Repo, Teams}
+  alias Canopy.Vault.Templates, as: VaultTemplates
   alias Canopy.Agents.Agent
   alias Canopy.Playbooks.{Definition, Playbook}
   alias Canopy.Teams.Team
@@ -137,17 +138,16 @@ defmodule Canopy.Templates.Import do
 
     case Templates.decode(text, opts) do
       {:ok, :agent, template} ->
-        memory_errors =
-          if template.memory && byte_size(template.memory) > Memory.max_bytes(),
-            do: ["the memory is over #{div(Memory.max_bytes(), 1024)} KB"],
-            else: []
+        # the memory section's text; with the memory vault on, the notes it
+        # becomes
+        {memory, memory_errors} = template_memory(template.memory)
 
         %{
           base
           | kind: :agent,
             name: normalize(template.name),
             template: template,
-            memory: template.memory,
+            memory: memory,
             file_errors: memory_errors,
             file_notices: template.warnings
         }
@@ -401,10 +401,26 @@ defmodule Canopy.Templates.Import do
     end
   end
 
+  defp template_memory(text) do
+    if Canopy.Vault.enabled?() do
+      notes = VaultTemplates.notes(text)
+      {notes, VaultTemplates.errors(notes)}
+    else
+      errors =
+        if text && byte_size(text) > Memory.max_bytes(),
+          do: ["the memory is over #{div(Memory.max_bytes(), 1024)} KB"],
+          else: []
+
+      {text, errors}
+    end
+  end
+
   defp memory_same?(_existing, nil), do: true
 
-  defp memory_same?(existing, memory),
+  defp memory_same?(existing, memory) when is_binary(memory),
     do: String.trim(Memory.get(existing.id)) == String.trim(memory)
+
+  defp memory_same?(existing, notes), do: VaultTemplates.same?(existing.id, notes)
 
   # Field changes an import would make to `existing`, and a line diff of the
   # prompt when it changes. Only the fields the engine uses count.
@@ -1002,8 +1018,10 @@ defmodule Canopy.Templates.Import do
       |> Repo.transaction(mode: :immediate)
       |> case do
         {:ok, changes} ->
-          after_commit(plan, changes)
-          {:ok, summary(plan)}
+          case after_commit(plan, changes) do
+            [] -> {:ok, summary(plan)}
+            failed -> {:ok, Map.put(summary(plan), :notes_failed, failed)}
+          end
 
         {:error, :fresh, :stale, _} ->
           {:error, :stale}
@@ -1120,7 +1138,9 @@ defmodule Canopy.Templates.Import do
     )
   end
 
+  # Returns the notes that couldn't be written, as summary lines.
   defp after_commit(%Plan{} = plan, changes) do
+    # the memory vault off: the memory document
     for %Item{kind: :agent, memory: memory} = item when is_binary(memory) <- Plan.writing(plan) do
       %Agent{id: id} = Map.fetch!(changes, {:agent, item.id})
 
@@ -1132,11 +1152,19 @@ defmodule Canopy.Templates.Import do
       end
     end
 
+    failed =
+      for %Item{kind: :agent, memory: notes} = item when is_list(notes) <- Plan.writing(plan),
+          %Agent{id: id} = Map.fetch!(changes, {:agent, item.id}),
+          %{failed: [_ | _] = failed} <- [VaultTemplates.import(id, notes, item.choice.memory)] do
+        "#{Item.label(item)}'s " <>
+          Enum.map_join(failed, ", ", fn {slug, reason} -> "[[#{slug}]] (#{reason})" end)
+      end
+
     kinds = plan |> Plan.writing() |> MapSet.new(& &1.kind)
     if MapSet.member?(kinds, :agent), do: Agents.broadcast_changed()
     if MapSet.member?(kinds, :team), do: Teams.broadcast_changed()
     if MapSet.member?(kinds, :playbook), do: Playbooks.broadcast_changed()
-    :ok
+    failed
   end
 
   @doc """
@@ -1157,11 +1185,14 @@ defmodule Canopy.Templates.Import do
   end
 
   @doc "The summary as one sentence: \"Imported @a and @b; replaced @c; skipped @d.\""
-  def summary_text(%{imported: imported, replaced: replaced, skipped: skipped}) do
+  def summary_text(%{imported: imported, replaced: replaced, skipped: skipped} = summary) do
+    failed = Map.get(summary, :notes_failed, [])
+
     [
       imported != [] && "Imported #{join(imported)}",
       replaced != [] && "replaced #{join(replaced)}",
-      skipped != [] && "skipped #{join(skipped)}"
+      skipped != [] && "skipped #{join(skipped)}",
+      failed != [] && "these notes weren't written: #{Enum.join(failed, "; ")}"
     ]
     |> Enum.filter(& &1)
     |> Enum.join("; ")

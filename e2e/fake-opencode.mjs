@@ -838,6 +838,21 @@ async function runTurn(sessionID, text, cwd) {
       await post({ text: "@here heads up: the release notes draft is ready; flag anything missing." });
       if (/twice/i.test(body)) await post({ text: "@here and one more: the tag goes out at five." });
       reply = "Told everyone.";
+    } else if (fromUser && /remember note `/.test(body)) {
+      const m = body.match(/remember note `([^`]+)` in (mine|repo|team): ([^\n]+)/);
+      // e2e/tests/memory.spec.ts: the agent writes a vault note and posts the tool's reply
+      const out = await mcpCall("memory_note_write", { canopy_session_id: sessionID, note: m[1], scope: m[2], mode: "create", title: m[1], text: m[3] });
+      await post({ text: "memory_note_write: " + String(out).split("\n")[0] });
+      reply = "Remembered.";
+    } else if (fromUser && /say exactly `/.test(body)) {
+      await post({ text: body.match(/say exactly `([^`]+)`/)[1] });
+      reply = "Said it.";
+    } else if (fromUser && /call tool `/.test(body)) {
+      // e2e: the agent calls one Canopy tool with the given JSON and posts its reply
+      const m = body.match(/call tool `([a-z_]+)` with `(\{[^`]*\})`/);
+      const out = await mcpCall(m[1], { canopy_session_id: sessionID, ...JSON.parse(m[2]) });
+      await post({ text: `${m[1]}: ` + String(out).split("\n")[0] });
+      reply = "Called it.";
     } else if (/publish a report/i.test(body)) {
       const shared = await mcpCall("document_share", { canopy_session_id: sessionID, filename: "retry-report.md", content: "# Retry report\n\nTwo callers race on `enqueue_charge`.\n", caption: "the report" });
       const id = (shared.match(/\[(doc_\w+)\]/) || [])[1];

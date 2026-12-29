@@ -441,6 +441,7 @@ defmodule Canopy.Runtime.ChannelServer do
     :ok = Locks.subscribe(state.repository.id)
     # a playbook run in progress keeps the channel from going quiet
     :ok = Canopy.Playbooks.Runs.subscribe()
+    :ok = Canopy.Vault.subscribe_enabled()
     # a lock granted to a session here while no server ran (a restart) still
     # waits for its wake; sent to self so init does not prompt an engine
     send(self(), :wake_pending_grants)
@@ -1344,6 +1345,18 @@ defmodule Canopy.Runtime.ChannelServer do
 
   defp do_info({:locks_changed, _repository_id}, state),
     do: {:noreply, schedule_quiet(state)}
+
+  # The memory vault was turned on or off: the sessions' stored memory blocks
+  # are dropped (`AgentSessions.forget_memory_prompts/0` did the rows), so the
+  # next turn renders them from what's there now.
+  defp do_info({:memory_vault, _on?}, state) do
+    sessions =
+      Map.new(state.sessions, fn {id, session} ->
+        {id, %{session | memory_prompt: nil, memory_seen_at: nil}}
+      end)
+
+    {:noreply, %{state | sessions: sessions}}
+  end
 
   # `{:reactions, _}` from `Canopy.Reactions` ends here on purpose: a reaction
   # never wakes anyone, lifts a pause, or steers a turn. So does a stale
@@ -2481,9 +2494,11 @@ defmodule Canopy.Runtime.ChannelServer do
     ref = Ecto.UUID.generate()
     agent = Agents.get!(session.agent_id)
 
+    {memory, state} = memory_blocks(state, session, agent)
+
     message = %{
       text: Prompts.steer_preface() <> entry.wake.text,
-      system: Prompts.system(agent, state.channel, state.repository, Repositories.list()),
+      system: Prompts.system(agent, state.channel, state.repository, Repositories.list(), memory),
       attachments: plan,
       ref: ref
     }
@@ -2774,6 +2789,8 @@ defmodule Canopy.Runtime.ChannelServer do
     # before the prompt: a quick delegate may report back before it returns
     start_delegations(ids, session)
     {brief_note, state} = brief_note(state, session)
+    {memory, state} = memory_blocks(state, session, agent)
+    {memory_note, state} = memory_note(state, agent_id, agent, wake, text)
     # decided now, not when the wake queued: on its merged form and the
     # session's cache as it stands
     kinds = wake_kinds(wake)
@@ -2781,11 +2798,14 @@ defmodule Canopy.Runtime.ChannelServer do
 
     prompt = %{
       text:
-        check_in_text(state, wake, text) <>
+        check_in_text(state, wake, text)
+        |> Prompts.with_memory(memory_note)
+        |> Kernel.<>(
           locks <>
-          pending_delegations(state, agent_id, ids) <>
-          playbook_note(state, agent_id) <> brief_note <> light_note(profile),
-      system: Prompts.system(agent, state.channel, state.repository, Repositories.list()),
+            pending_delegations(state, agent_id, ids) <>
+            playbook_note(state, agent_id) <> brief_note <> light_note(profile)
+        ),
+      system: Prompts.system(agent, state.channel, state.repository, Repositories.list(), memory),
       attachments: plan,
       profile: profile,
       # a decision turn of the personal assistant reads, and changes nothing
@@ -2992,6 +3012,94 @@ defmodule Canopy.Runtime.ChannelServer do
       true ->
         {"", state}
     end
+  end
+
+  # The memory blocks of the session's system prompt: with the vault on,
+  # rendered once and stored with the session, then reused byte for byte, so
+  # notes written meanwhile never cost the prompt cache. A new, reset or
+  # compacted session, or one the engine replaced, renders afresh. With it
+  # off, nil: the prompt carries the memory document and NOTES.md as read now.
+  defp memory_blocks(state, session, agent) do
+    if Canopy.Vault.enabled?(), do: vault_blocks(state, session, agent), else: {nil, state}
+  end
+
+  defp vault_blocks(state, session, agent) do
+    # the state's copy: an earlier note this prompt (the brief's) may have
+    # updated the session, and storing a stale one would undo it
+    session =
+      case Map.get(state.sessions, session.agent_id) do
+        %{id: id} = current when id == session.id -> current
+        _ -> session
+      end
+
+    case session.memory_prompt do
+      %{"sid" => sid} = blocks when sid == session.engine_session_id ->
+        {blocks, state}
+
+      _ ->
+        blocks =
+          try do
+            Canopy.Vault.Prompt.blocks(
+              %{id: session.agent_id, name: agent.name},
+              state.repository
+            )
+          rescue
+            e ->
+              Logger.error("memory blocks failed: #{Exception.message(e)}")
+              %{"memory" => "", "notes" => ""}
+          end
+
+        session = AgentSessions.put_memory_prompt(session, blocks)
+        {session.memory_prompt, put_session(state, session)}
+    end
+  end
+
+  # What changed in the agent's notes since its last turn (written by
+  # others), and notes that look relevant to the wake. Read as the prompt
+  # goes out; the moment is taken before the query, so a note written while
+  # it runs shows next time. Best effort.
+  defp memory_note(state, agent_id, agent, wake, text) do
+    if Canopy.Vault.enabled?(),
+      do: vault_note(state, agent_id, agent, wake, text),
+      else: {"", state}
+  end
+
+  defp vault_note(state, agent_id, agent, wake, text) do
+    session = Map.fetch!(state.sessions, agent_id)
+
+    try do
+      t0 = DateTime.utc_now()
+      seen = session.memory_seen_at || t0
+      me = %{id: agent_id, name: agent.name}
+      {delta, ids} = Canopy.Vault.Prompt.changed(me, state.repository, seen)
+      session = AgentSessions.mark_memory_seen(session, t0)
+
+      recall =
+        if Map.get(wake, :trigger) == "assistant",
+          do: "",
+          else:
+            Canopy.Vault.Prompt.recall(me, state.repository, recall_text(text),
+              exclude: ids,
+              session_id: session.id
+            )
+
+      note = [delta, recall] |> Enum.reject(&(&1 == "")) |> Enum.join("\n")
+      {note, put_session(state, session)}
+    rescue
+      e ->
+        Logger.error("memory note failed: #{Exception.message(e)}")
+        {"", state}
+    end
+  end
+
+  # What recall searches for: the message text when the wake carries it,
+  # else the wake itself.
+  defp recall_text(text) do
+    case String.split(text, "Message text:\n", parts: 2) do
+      [_, body] -> body
+      [whole] -> whole
+    end
+    |> String.slice(0, 1_000)
   end
 
   defp brief_editor("user"), do: "the user"
@@ -3585,8 +3693,13 @@ defmodule Canopy.Runtime.ChannelServer do
       rekey = fn map -> rekey(map, old, new) end
 
       renamed = fn
-        %{engine_session_id: ^old} = s -> %{s | engine_session_id: new}
-        s -> s
+        # the stored memory blocks are the same conversation's: kept, not re-rendered
+        %{engine_session_id: ^old} = s ->
+          %{s | engine_session_id: new}
+          |> Map.update(:memory_prompt, nil, &AgentSessions.rename_memory_prompt(&1, old, new))
+
+        s ->
+          s
       end
 
       sessions = Map.new(state.sessions, fn {agent_id, s} -> {agent_id, renamed.(s)} end)
@@ -4630,17 +4743,27 @@ defmodule Canopy.Runtime.ChannelServer do
           })
       end
 
+      # the history becomes a summary, so the prefix is cold anyway: the
+      # next turn renders the memory blocks afresh
+      forget = fn state ->
+        case Enum.find(state.sessions, fn {_, s} -> s.id == session.id end) do
+          {_, s} -> put_session(state, AgentSessions.clear_memory_prompt(s))
+          nil -> state
+        end
+      end
+
       case mod.compact(ctx(state), es, session, Agents.get!(who.agent_id)) do
         # the engine's own busy period for the summary is not a late steer
         :ok ->
           record.()
+          state = forget.(state)
           %{state | steered_ends: Map.delete(state.steered_ends, session.engine_session_id)}
 
         # The engine compacts by running a turn: track it so its events and
         # cost land, and so nothing else is sent until it ends.
         {:ok, :turn} ->
           record.()
-          begin_turn(state, session, who.agent_id, "compact", 0)
+          state |> forget.() |> begin_turn(session, who.agent_id, "compact", 0)
 
         {:error, :no_model} ->
           Logger.warning("no model to compact #{session.engine_session_id} with")
