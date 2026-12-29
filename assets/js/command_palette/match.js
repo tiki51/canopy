@@ -13,7 +13,10 @@
 // two words or more as words (its `phrase`) scores as if every token matched
 // exactly, so "check in" finds "Channel: check in" before an agent whose role
 // merely starts "Checks in…". One word gets no boost: "in" or "task" would
-// otherwise lift Commands above the channel or agent being typed.
+// otherwise lift Commands above the channel or agent being typed. A query that
+// is the whole phrase (or the whole label) scores one token more, more than
+// any recency bonus, so "check in" stays Check in after "Channel: check in
+// every 5 minutes" (whose phrase also holds it) was used last.
 
 export const EXACT = 1000
 export const PREFIX = 800
@@ -102,7 +105,12 @@ export function rank(items, query, {recents = [], badges = {}, context = {}} = {
   items.forEach((item, order) => {
     let base = score(list, item.fields || [])
     if (base === null) return
-    if (typed && item.phrase && ` ${item.phrase.toLowerCase()} `.includes(typed)) base = Math.max(base, EXACT * list.length)
+    if (typed && item.phrase) {
+      const phrase = ` ${tokens(item.phrase).join(" ")} `
+      const whole = phrase === typed || ` ${tokens(item.fields[0]).join(" ")} ` === typed
+      if (whole) base = Math.max(base, EXACT * (list.length + 1))
+      else if (phrase.includes(typed)) base = Math.max(base, EXACT * list.length)
+    }
     out.push({item, score: base + bonus(item, recency, badges, context), order})
   })
   out.sort((a, b) => b.score - a.score || a.order - b.order)

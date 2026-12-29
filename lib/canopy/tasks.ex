@@ -45,6 +45,10 @@ defmodule Canopy.Tasks do
         if Map.has_key?(changes, "status") and "completed" in [task.status, updated.status],
           do: Canopy.Channels.notify_changed()
 
+        # a task that is done needs no more scheduled check-ins
+        if updated.status == "completed" and task.status != "completed",
+          do: Canopy.CheckIn.Cadence.stop(updated.channel_id, "task_completed")
+
         {:ok, Repo.preload(updated, @preloads, force: true)}
 
       {:error, _step, changeset, _} ->

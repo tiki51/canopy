@@ -35,6 +35,7 @@ import CommandPalette from "./hooks/command_palette"
 import SearchNav from "./hooks/search_nav"
 import Notifier from "./hooks/notifier"
 import HeaderFit from "./hooks/header_fit"
+import CheckInCadence from "./hooks/check_in_cadence"
 import FileViewer from "./hooks/file_viewer"
 import copyText from "./copy_text"
 import PlaybookBuilder from "./hooks/playbook_builder"
@@ -74,6 +75,7 @@ const liveSocket = new LiveSocket("/live", Socket, {
     SearchNav,
     Notifier,
     HeaderFit,
+    CheckInCadence,
     FileViewer,
     PlaybookBuilder,
     PasteUpload,

@@ -89,6 +89,28 @@ test.describe("command palette matcher", () => {
     expect(rank([command("New channel")], "channel")[0].score).toBe(BOUNDARY);
   });
 
+  test("\"check in\" puts Check in first, then the cadence commands in catalog order", () => {
+    const ctx = { path: "/channels/ch_1", repos: [], playbooks: [], channel: { id: "ch_1", kind: "channel", archived: false } };
+    const items = commands(ctx).map(c => ({ key: `cmd:${c.id}`, fields: [c.label, ...(c.keywords || [])], phrase: commandPhrase(c.label), name: c.label }));
+    const ranked = rank(items, "check in");
+    expect(ranked.slice(0, 4).map(r => r.item.name)).toEqual([
+      "Channel: check in",
+      "Channel: check in every 5 minutes",
+      "Channel: check in every 15 minutes",
+      "Channel: check in every hour",
+    ]);
+    expect(rank(items, "check in every 5")[0].item.name).toBe("Channel: check in every 5 minutes");
+    // the whole phrase, or the whole label, outranks a recent command that only holds it
+    for (const recent of ["cmd:check-in-every-5m", "cmd:check-in-off"]) {
+      expect(rank(items, "check in", { recents: [recent] })[0].item.name).toBe("Channel: check in");
+      expect(rank(items, "Channel: check in", { recents: [recent] })[0].item.name).toBe("Channel: check in");
+    }
+    // a recent one still wins among partial matches
+    expect(rank(items, "check in every", { recents: ["cmd:check-in-every-1h"] })[0].item.name).toBe("Channel: check in every hour");
+    expect(rank(items, "stop checking in")[0].item.name).toBe("Channel: stop checking in");
+    expect(rank(items, "cadence").map(r => r.item.name)).toEqual(expect.arrayContaining(["Channel: stop checking in"]));
+  });
+
   test("an empty query keeps every item, recents first, then in order", () => {
     const items = [channel("1", "a", "r"), channel("2", "b", "r"), channel("3", "c", "r")];
     expect(rank(items, "").map(r => r.item.name)).toEqual(["a", "b", "c"]);
@@ -119,10 +141,14 @@ test.describe("command palette matcher", () => {
 
     const inChannel = ids({ path: "/channels/ch_1", channel: { id: "ch_1", kind: "channel", archived: false } });
     expect(inChannel).toEqual(expect.arrayContaining(["stop-all", "members", "brief", "library", "check-in"]));
+    expect(inChannel).toEqual(expect.arrayContaining(["check-in-every-5m", "check-in-every-15m", "check-in-every-1h", "check-in-off"]));
+    expect(inChannel.indexOf("check-in")).toBeLessThan(inChannel.indexOf("check-in-every-5m"));
+    expect(ids({ path: "/channels/ch_3", channel: { id: "ch_3", kind: "channel", archived: true } })).not.toContain("check-in-off");
 
     const inDm = ids({ path: "/channels/ch_2", channel: { id: "ch_2", kind: "dm", archived: false } });
     expect(inDm).toContain("stop-all");
     expect(inDm).toContain("check-in");
+    expect(inDm).toContain("check-in-every-15m");
     expect(inDm).not.toContain("members");
 
     // the desktop notifications switch: the wording follows this browser's state

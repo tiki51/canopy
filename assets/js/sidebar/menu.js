@@ -8,16 +8,19 @@
 // close, and a first letter jumps to the next item starting with it.
 //
 // An item is {label, run(viaKeyboard, el), disabled, danger, checked, icon,
-// submenu: [items]}, or {separator: true}, or {note: "text"}. `run` returning
+// submenu: [items]}, or {separator: true}, or {note: "text", heading}. `run` returning
 // "keep" leaves the menu open (Copy link closes itself after "Copied").
+//
+// The header's check-in cadence menu is a second instance (`subId` keeps the
+// submenu ids apart; it opens with `focus: "checked"`).
 const ITEM = '[role^="menuitem"]'
 
 export default class Menu {
-  constructor(root, {onClose} = {}) {
+  constructor(root, {onClose, subId = "sidebar-submenu"} = {}) {
     this.root = root
     this.onClose = onClose
     this.sub = document.createElement("div")
-    this.sub.id = "sidebar-submenu"
+    this.sub.id = subId
     this.sub.setAttribute("popover", "auto")
     this.sub.setAttribute("role", "menu")
     this.sub.className = "sidebar-menu"
@@ -52,8 +55,9 @@ export default class Menu {
 
   // `anchor` is an element to open beside, or `at` a pointer position.
   // `trigger` is the ⋯ button whose aria-expanded follows the menu; `back` is
-  // where focus goes when the menu closes without an action.
-  open({items, label, anchor, at, trigger, back}) {
+  // where focus goes when the menu closes without an action. `focus:
+  // "checked"` focuses the checked radio item rather than the first item.
+  open({items, label, anchor, at, trigger, back, focus}) {
     if (this.isOpen()) this.hide({focus: false})
     this.trigger = trigger || null
     this.back = back || null
@@ -63,7 +67,8 @@ export default class Menu {
     this.root.append(this.sub)
     this.root.showPopover()
     this.place(this.root, anchor ? anchor.getBoundingClientRect() : null, at)
-    const first = this.items(this.root)[0]
+    const nodes = this.items(this.root)
+    const first = (focus === "checked" && nodes.find(i => i.getAttribute("aria-checked") === "true")) || nodes[0]
     if (first) first.focus()
   }
 
@@ -104,7 +109,7 @@ export default class Menu {
     }
     if (item.note) {
       const p = document.createElement("p")
-      p.className = "menu-note"
+      p.className = item.heading ? "menu-note menu-heading" : "menu-note"
       p.textContent = item.note
       return p
     }

@@ -1110,6 +1110,10 @@ defmodule CanopyWeb.TimelineComponents do
   end
 
   def activity_class(%{event_type: "schedule_fired"}), do: "routine"
+  # a scheduled check-in that ran; the owner's post (if any) is what to read
+  def activity_class(%{event_type: "check_in_requested", payload: %{"by" => "cadence"}}),
+    do: "routine"
+
   # the step that starts is already named on the line of the one that ended
   def activity_class(%{event_type: "playbook_step_started"}), do: "routine"
   def activity_class(%{event_type: "session_compacted"}), do: "routine"
@@ -3135,6 +3139,39 @@ defmodule CanopyWeb.TimelineComponents do
       do:
         "Canopy's nudge fired for #{agent_ref(names, event.agent_id, user_name)}: #{p["instruction"]}"
 
+  # The check-in cadence. Its events carry the owner's id; the nameless
+  # wording is only a guard for an agent row that has gone.
+  def event_text(%{event_type: "check_in_cadence_set", payload: p} = event, names, _user) do
+    every = every_long(p["every"])
+    was = p["previous"] && " (was #{every_long(p["previous"])})"
+
+    case event.agent_id do
+      nil -> "You set scheduled check-ins to #{every}#{was}"
+      id when is_nil(was) -> "You set @#{Map.get(names, id, "unknown")} to check in #{every}"
+      id -> "You changed @#{Map.get(names, id, "unknown")}'s check-ins to #{every}#{was}"
+    end
+  end
+
+  def event_text(%{event_type: "check_in_cadence_cleared", payload: p} = event, names, _user) do
+    case {p["reason"], event.agent_id} do
+      {"user", nil} -> "You turned off scheduled check-ins"
+      {"user", id} -> "You turned off @#{Map.get(names, id, "unknown")}'s scheduled check-ins"
+      {"task_completed", _} -> "Scheduled check-ins stopped: the task is done"
+      {"run_ended", _} -> "Scheduled check-ins stopped: the run ended"
+      {"archived", _} -> "Scheduled check-ins stopped: the channel was archived"
+      _ -> "Scheduled check-ins stopped"
+    end
+  end
+
+  def event_text(
+        %{event_type: "check_in_requested", payload: %{"by" => "cadence"} = p} = event,
+        names,
+        _user
+      ) do
+    who = event.agent_id && " · @#{Map.get(names, event.agent_id, "unknown")}"
+    "Scheduled check-in#{who} · every #{p["every"]}" <> check_in_suffix(p)
+  end
+
   def event_text(%{event_type: type, payload: p} = event, names, user_name) do
     agent = agent_ref(names, event.agent_id, user_name)
     from = agent_ref(names, p["from_agent_id"], user_name)
@@ -4045,6 +4082,17 @@ defmodule CanopyWeb.TimelineComponents do
 
   defp limit_verb(limit), do: "hit the #{limit["reason"] || "usage limit"}"
 
+  @doc """
+  A check-in cadence in words, from `Canopy.CheckIn.Cadence.intervals/0`'s
+  labels: "15m" is "every 15 minutes", "1h" "every hour".
+  """
+  def every_long(every) do
+    case List.keyfind(Canopy.CheckIn.Cadence.intervals(), every, 0) do
+      {_, "Every" <> rest} -> "every" <> rest
+      _ -> "every #{every}"
+    end
+  end
+
   # "behind" is the runtime's word for what the check-in waits on: the
   # owner's own turn, or another agent's turn that holds the channel
   defp check_in_suffix(%{"outcome" => "queued", "behind" => "channel"}),
@@ -4206,10 +4254,15 @@ defmodule CanopyWeb.TimelineComponents do
   defp line_icon(%{event_type: "permission_resolved", payload: %{"status" => "global"}}),
     do: "hero-globe-alt-mini"
 
+  defp line_icon(%{event_type: "check_in_requested", payload: %{"by" => "cadence"}}),
+    do: "hero-clock-mini"
+
   defp line_icon(%{event_type: type}), do: event_icon(type)
 
   defp event_icon("agent_started"), do: "hero-play-circle-mini"
   defp event_icon("check_in_requested"), do: "hero-signal-mini"
+  defp event_icon("check_in_cadence_set"), do: "hero-clock-mini"
+  defp event_icon("check_in_cadence_cleared"), do: "hero-clock-mini"
   defp event_icon("session_reset"), do: "hero-arrow-path-mini"
   defp event_icon("session_compacted"), do: "hero-arrows-pointing-in-mini"
   defp event_icon("agent_turn_completed"), do: "hero-check-circle-mini"

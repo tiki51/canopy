@@ -404,6 +404,9 @@ defmodule CanopyWeb.AgentsLive do
       nil ->
         {:noreply, socket}
 
+      %{source: "check_in"} ->
+        {:noreply, socket}
+
       schedule ->
         {:ok, _} = Schedules.cancel(schedule, "cancelled from the Agents page")
         {:noreply, load_agent_details(socket)}
@@ -705,7 +708,11 @@ defmodule CanopyWeb.AgentsLive do
     socket
     |> assign(:agent_channels, channels)
     |> assign(:agent_teams, Teams.for_agent(id))
-    |> assign(:agent_schedules, Schedules.list_for_agent(id))
+    # the channel's check-in cadence is the user's, set from the channel header
+    |> assign(
+      :agent_schedules,
+      id |> Schedules.list_for_agent() |> Enum.reject(&(&1.source == "check_in"))
+    )
     |> assign(:agent_spend, agent_spend(id))
     |> load_routing()
     |> load_memory()

@@ -2998,10 +2998,11 @@ defmodule CanopyWeb.ChannelLiveTest do
         refute has_element?(view, "#channel-header ##{id}")
       end
 
-      # Stop keeps its label longest; Check in and Details drop theirs first.
+      # Stop keeps its label longest; Check in (its group, with the cadence
+      # caret) and Details drop theirs first.
       # Changes lives in Details (and ⌘K, and the file chips).
       assert has_element?(view, "#stop-all[data-hdr=stop]")
-      assert has_element?(view, "#check-in[data-hdr=rest]")
+      assert has_element?(view, "#check-in-group[data-hdr=rest] #check-in")
       refute has_element?(view, "#open-changes")
 
       assert has_element?(

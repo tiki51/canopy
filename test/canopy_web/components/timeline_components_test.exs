@@ -804,6 +804,109 @@ defmodule CanopyWeb.TimelineComponentsTest do
     end
   end
 
+  describe "check-in cadence lines" do
+    defp cadence_event(type, payload, agent_id \\ "agt_pm") do
+      %{
+        id: "evt_k",
+        event_type: type,
+        agent_id: agent_id,
+        inserted_at: ~U[2026-12-25 10:30:00Z],
+        payload: payload
+      }
+    end
+
+    @names %{"agt_pm" => "project-manager"}
+
+    defp text(type, payload, agent_id \\ "agt_pm"),
+      do: TimelineComponents.event_text(cadence_event(type, payload, agent_id), @names, "Priya")
+
+    defp html(event) do
+      assigns = %{event: event}
+
+      rendered_to_string(~H"""
+      <TimelineComponents.timeline_item
+        id="e"
+        event={@event}
+        names={%{"agt_pm" => "project-manager"}}
+        user_name="Priya"
+      />
+      """)
+    end
+
+    test "every_long reads the intervals' labels" do
+      assert TimelineComponents.every_long("5m") == "every 5 minutes"
+      assert TimelineComponents.every_long("15m") == "every 15 minutes"
+      assert TimelineComponents.every_long("1h") == "every hour"
+      assert TimelineComponents.every_long("2d") == "every 2d"
+    end
+
+    test "set, and changed with what it was" do
+      set = %{"every" => "15m", "previous" => nil, "next_run_at" => "2026-12-25T10:45:00Z"}
+
+      assert text("check_in_cadence_set", set) ==
+               "You set @project-manager to check in every 15 minutes"
+
+      assert text("check_in_cadence_set", %{set | "every" => "1h", "previous" => "5m"}) ==
+               "You changed @project-manager's check-ins to every hour (was every 5 minutes)"
+
+      event = cadence_event("check_in_cadence_set", set)
+      refute TimelineComponents.activity_class(event)
+      assert html(event) =~ "hero-clock-mini"
+    end
+
+    test "cleared by the user, and each way it stops by itself" do
+      cleared = &text("check_in_cadence_cleared", %{"every" => "15m", "reason" => &1})
+
+      assert cleared.("user") == "You turned off @project-manager's scheduled check-ins"
+      assert cleared.("task_completed") == "Scheduled check-ins stopped: the task is done"
+      assert cleared.("run_ended") == "Scheduled check-ins stopped: the run ended"
+      assert cleared.("archived") == "Scheduled check-ins stopped: the channel was archived"
+      assert cleared.("something_new") == "Scheduled check-ins stopped"
+
+      event = cadence_event("check_in_cadence_cleared", %{"every" => "15m", "reason" => "user"})
+      refute TimelineComponents.activity_class(event)
+      assert html(event) =~ "hero-clock-mini"
+    end
+
+    test "with no agent the lines drop the name" do
+      assert text("check_in_cadence_set", %{"every" => "15m", "previous" => nil}, nil) ==
+               "You set scheduled check-ins to every 15 minutes"
+
+      assert text("check_in_cadence_cleared", %{"every" => "15m", "reason" => "user"}, nil) ==
+               "You turned off scheduled check-ins"
+
+      assert text("check_in_requested", %{"by" => "cadence", "every" => "15m"}, nil) ==
+               "Scheduled check-in · every 15m"
+    end
+
+    test "a tick that ran is routine, with the clock icon; a press stays as it was" do
+      tick =
+        cadence_event("check_in_requested", %{
+          "by" => "cadence",
+          "every" => "15m",
+          "outcome" => "started"
+        })
+
+      assert TimelineComponents.event_text(tick, @names, "Priya") ==
+               "Scheduled check-in · @project-manager · every 15m"
+
+      assert TimelineComponents.activity_class(tick) == "routine"
+      assert html(tick) =~ "hero-clock-mini"
+
+      queued = put_in(tick.payload["outcome"], "queued") |> put_in([:payload, "behind"], "owner")
+
+      assert TimelineComponents.event_text(queued, @names, "Priya") ==
+               "Scheduled check-in · @project-manager · every 15m · queued behind its current turn"
+
+      for press <- [%{"by" => "user", "outcome" => "started"}, %{"outcome" => "started"}] do
+        event = cadence_event("check_in_requested", press)
+        assert text("check_in_requested", press) == "You asked @project-manager to check in"
+        refute TimelineComponents.activity_class(event)
+        assert html(event) =~ "hero-signal-mini"
+      end
+    end
+  end
+
   describe "brief lines" do
     defp brief_event(by, body, agent_id \\ nil) do
       %{

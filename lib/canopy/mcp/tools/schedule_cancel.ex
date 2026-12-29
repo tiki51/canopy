@@ -40,6 +40,9 @@ defmodule Canopy.MCP.Tools.ScheduleCancel do
       schedule.channel.repository_id != ctx.repository.id ->
         {:error, "unknown schedule"}
 
+      schedule.source == "check_in" ->
+        {:error, "That's the user's check-in cadence; only the user changes it."}
+
       not Channels.member?(schedule.channel, ctx.agent) ->
         {:error, "not a member of ##{schedule.channel.name}"}
 

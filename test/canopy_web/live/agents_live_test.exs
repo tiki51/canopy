@@ -317,6 +317,37 @@ defmodule CanopyWeb.AgentsLiveTest do
       assert has_element?(view, "#agent-schedules", "Nothing scheduled for this agent.")
       refute has_element?(view, "#schedules-#{agent.id}")
     end
+
+    test "the channel's check-in cadence isn't listed, so the list and the count agree", %{
+      conn: conn
+    } do
+      %{channel: channel, agent: agent} = Fixtures.scenario()
+      {:ok, cadence} = Canopy.CheckIn.Cadence.set(channel.id, "15m")
+      assert cadence.agent_id == agent.id
+
+      {:ok, a} =
+        Canopy.Schedules.create(%{
+          channel_id: channel.id,
+          agent_id: agent.id,
+          instruction: "Here.",
+          when: "1h"
+        })
+
+      {:ok, view, _html} = live(conn, ~p"/agents/#{agent.id}")
+      assert has_element?(view, "#agent-schedules-#{a.id}", "Here.")
+      refute has_element?(view, "#agent-schedules-#{cadence.id}")
+      refute has_element?(view, "#cancel-schedule-#{cadence.id}")
+      assert has_element?(view, "#schedules-#{agent.id}", "1")
+
+      # with only the cadence left, the page says nothing is scheduled
+      view |> element("#cancel-schedule-#{a.id}") |> render_click()
+      assert has_element?(view, "#agent-schedules", "Nothing scheduled for this agent.")
+      refute has_element?(view, "#schedules-#{agent.id}")
+
+      # and a forged Cancel leaves the cadence on
+      render_click(view, "cancel_schedule", %{"id" => cadence.id})
+      assert %{every: "15m"} = Canopy.CheckIn.Cadence.get(channel.id)
+    end
   end
 
   describe "global permissions" do

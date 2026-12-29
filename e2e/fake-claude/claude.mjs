@@ -407,6 +407,18 @@ On track.
 
 **Did now:** Nothing needed.`;
 
+// A check-in prompt's plan: the roll call's `poke` lines (one poke message
+// each, after the status), and whether a scheduled check-in has nothing to
+// report (no poke, nothing newly stuck: `stuck (reported …)` doesn't count),
+// so it passes.
+function checkInPlan(prompt) {
+  const pokes = [...prompt.matchAll(/^- `([^`]+)` owes (step [^\s:,]+|[^\s:,]+)[^\n]*→ poke$/gm)]
+    .map((m) => ({ name: m[1], item: m[2] }));
+  const tick = /Canopy's scheduled check-in \(every [^)]*\) fired\./.test(prompt);
+  const stuck = /→ stuck$/m.test(prompt);
+  return { pokes, tick, quiet: tick && pokes.length === 0 && !stuck };
+}
+
 // Turn 1: read the code, post the root cause, delegate the caller list.
 async function rootCause(body, state) {
   state.story = { mode: /\bfix it\b/i.test(body) ? "build" : "plan", phase: "delegated" };
@@ -1069,10 +1081,18 @@ async function turn(prompt) {
   if (isPA) return paTurn(prompt, body);
 
   let m;
-  // Check in: the owner posts the canned status
-  if (/The user pressed Check in\./.test(prompt)) {
+  // Check in (a press or a scheduled tick): the owner posts the canned
+  // status, then pokes whom the roll call says to; a tick with nothing to
+  // report passes
+  if (/The user pressed Check in\.|Canopy's scheduled check-in \(every/.test(prompt)) {
+    const plan = checkInPlan(prompt);
+    if (plan.quiet) {
+      await canopy("pass", { reason: "scheduled check-in: nothing to report" });
+      return finish("Nothing to report.");
+    }
     await sleep(CHECK_IN_DELAY);
     await canopy("message_send", { text: CHECK_IN_STATUS });
+    for (const p of plan.pokes) await canopy("message_send", { text: `@${p.name} ${p.item}: where does it stand?` });
     return finish("Posted the check-in.");
   }
   if ((m = prompt.match(/Handoff ID: (ho_\S+)/))) return review(m[1]);

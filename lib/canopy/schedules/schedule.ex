@@ -28,7 +28,8 @@ defmodule Canopy.Schedules.Schedule do
     field :check_state, :map, default: %{}
     field :playbook, :string
     # "auto": a nudge Canopy made when the agent's engine paused at a limit
-    # (`Canopy.EnginePauses`), with the pause's id in source_ref; nil otherwise
+    # (`Canopy.EnginePauses`), with the pause's id in source_ref; "check_in":
+    # the user's check-in cadence (`Canopy.CheckIn.Cadence`); nil otherwise
     field :source, :string
     field :source_ref, :string
 
@@ -68,7 +69,7 @@ defmodule Canopy.Schedules.Schedule do
     |> validate_length(:instruction, min: 1, max: 4_000)
     |> validate_inclusion(:kind, @kinds)
     |> validate_inclusion(:status, @statuses)
-    |> validate_inclusion(:source, ["auto"])
+    |> validate_inclusion(:source, ["auto", "check_in"])
     |> foreign_key_constraint(:channel_id)
     |> foreign_key_constraint(:agent_id)
   end

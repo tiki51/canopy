@@ -117,6 +117,24 @@ const STATIC = [
     when: inChannel,
     action: {push: "check_in"},
   },
+  // the check-in cadence, after Check in: "check in" is Check in's whole
+  // phrase, which outranks the others (and a recent one), so Enter still runs
+  // Check in. The palette doesn't know the cadence; a pick that changes
+  // nothing flashes.
+  ...[["5m", "every 5 minutes"], ["15m", "every 15 minutes"], ["1h", "every hour"]].map(([every, words]) => ({
+    id: `check-in-every-${every}`,
+    label: `Channel: check in ${words}`,
+    keywords: ["schedule", "cadence", "automatic", "repeat"],
+    when: inChannel,
+    action: {push: "set_check_in_cadence", payload: {every}},
+  })),
+  {
+    id: "check-in-off",
+    label: "Channel: stop checking in",
+    keywords: ["schedule", "cadence", "off", "automatic"],
+    when: inChannel,
+    action: {push: "set_check_in_cadence", payload: {every: "off"}},
+  },
   {
     id: "library",
     label: "Channel: attach from the library",

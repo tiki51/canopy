@@ -608,8 +608,13 @@ defmodule Canopy.Channels do
         })
 
       case status do
-        "archived" -> Canopy.Schedules.pause_for_channel(channel.id, "the channel was archived")
-        "open" -> Canopy.Schedules.resume_for_channel(channel.id)
+        "archived" ->
+          # the check-in cadence ends (reopening doesn't bring it back)
+          Canopy.CheckIn.Cadence.stop(channel.id, "archived")
+          Canopy.Schedules.pause_for_channel(channel.id, "the channel was archived")
+
+        "open" ->
+          Canopy.Schedules.resume_for_channel(channel.id)
       end
 
       # an archived channel's held asks leave the assistant's count

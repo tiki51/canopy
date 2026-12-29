@@ -32,7 +32,7 @@ defmodule Canopy.Timeline.Event do
     engine_fallback engine_paused engine_wake_dropped engine_resumed
     assistant_confirm_requested assistant_confirm_resolved assistant_change assistant_decided
     pa_mode_changed channel_renamed
-    check_in_requested
+    check_in_requested check_in_cadence_set check_in_cadence_cleared
   )
 
   schema "timeline_events" do

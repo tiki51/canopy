@@ -339,7 +339,12 @@ defmodule Canopy.Runtime.ChannelServer do
   `{:check_in, true}` follows the reply, and a session or prompt that then
   fails sends nothing and leaves its error line.
   """
-  def check_in(server), do: GenServer.call(server, :check_in)
+  def check_in(server, opts \\ []) do
+    case Keyword.get(opts, :by, :user) do
+      :user -> GenServer.call(server, :check_in)
+      :cadence -> GenServer.call(server, {:check_in, :cadence, Keyword.get(opts, :every)})
+    end
+  end
 
   @doc "Whether a check-in is waiting, in line, or running."
   def check_in_pending?(server), do: GenServer.call(server, :check_in_pending?)
@@ -541,6 +546,14 @@ defmodule Canopy.Runtime.ChannelServer do
       is_nil(owner) or not owner.active or not Channels.member?(channel, owner) ->
         {:reply, {:error, :no_owner}, state}
 
+      # a scheduled check-in still waiting to start: the press takes it over,
+      # unless the spend limit would drop it (it queues a press: refused first)
+      waiting_tick(state) && over_spend_limit?(state) ->
+        {:reply, {:error, :limit_reached}, state}
+
+      waiting_tick(state) ->
+        upgrade_tick(state, owner, target)
+
       state.check_in_pending? or check_in_now?(state) ->
         {:reply, {:ok, :already_pending}, state}
 
@@ -583,6 +596,68 @@ defmodule Canopy.Runtime.ChannelServer do
             event_id: event.id,
             since: Canopy.CheckIn.previous_at(state.channel.id, event.id),
             held: held_summary(held || [])
+          }
+        }
+
+        {:reply, {:ok, outcome}, state, {:continue, {:check_in, target, wake}}}
+    end
+  end
+
+  # A scheduled check-in's tick (`Canopy.CheckIn.Cadence`). It runs only
+  # when it can run now and something changed; otherwise it skips, with no
+  # line. It never lifts a hold, is never counted, and never held.
+  defp do_call({:check_in, :cadence, every}, _from, state) do
+    channel = Channels.get!(state.channel.id)
+    owner = channel.owner_agent_id && Agents.get(channel.owner_agent_id)
+    target = owner && {:root, owner.id}
+
+    cond do
+      is_nil(owner) or not owner.active or not Channels.member?(channel, owner) ->
+        {:reply, {:skipped, :no_owner}, state}
+
+      state.check_in_pending? or check_in_now?(state) ->
+        {:reply, {:skipped, :already_pending}, state}
+
+      is_list(state.paused) ->
+        {:reply, {:skipped, :held}, state}
+
+      over_spend_limit?(state) ->
+        {:reply, {:skipped, :limit_reached}, state}
+
+      match?({:wait, _}, engine_route(target)) ->
+        {:reply, {:skipped, :engine_paused}, state}
+
+      tick_unchanged?(state, owner) ->
+        {:reply, {:skipped, :unchanged}, state}
+
+      true ->
+        behind = check_in_behind(state, target)
+        outcome = if behind, do: {:queued, behind}, else: :started
+
+        {:ok, event} =
+          Timeline.record(%{
+            channel_id: state.channel.id,
+            agent_id: owner.id,
+            event_type: "check_in_requested",
+            ref_id: state.channel.id,
+            payload: %{
+              "by" => "cadence",
+              "every" => every,
+              "outcome" => outcome |> check_in_outcome() |> Atom.to_string(),
+              "behind" => if(behind, do: Atom.to_string(behind))
+            }
+          })
+
+        wake = %{
+          text: "",
+          trigger: "check_in_scheduled",
+          counted?: true,
+          check_in: %{
+            event_id: event.id,
+            since: Canopy.CheckIn.previous_at(state.channel.id, event.id),
+            held: [],
+            by: :cadence,
+            every: every
           }
         }
 
@@ -912,6 +987,169 @@ defmodule Canopy.Runtime.ChannelServer do
 
   defp check_in_outcome({:queued, _behind}), do: :queued
   defp check_in_outcome(outcome), do: outcome
+
+  # -- Scheduled check-ins ----------------------------------------------------------
+
+  # a wake carrying a scheduled check-in the user has not taken over
+  defp cadence_tick?(wake),
+    do:
+      is_map(wake) and match?(%{by: :cadence}, Map.get(wake, :check_in)) and
+        not user_requested?(wake)
+
+  # Where a scheduled check-in waits to start, if it does: `:channel` (in
+  # line) or `:owner` (queued on the owner's session). Not once it runs.
+  defp waiting_tick(state) do
+    cond do
+      Enum.any?(state.waiting, fn {_t, wake} -> cadence_tick?(wake) end) -> :channel
+      Enum.any?(state.queues, fn {_sid, q} -> Enum.any?(q, &cadence_tick?/1) end) -> :owner
+      true -> nil
+    end
+  end
+
+  # The user pressed Check in while a scheduled one waited to start: the
+  # press takes it over where it stands, so it keeps its place in line. It
+  # runs as a press (the user asked: no pass rule, the hold lifted), and
+  # keeps its other parts (a delegation report it was merged with). It waits
+  # behind what the tick said it waited behind: a tick in line while the
+  # owner works waits for the owner.
+  defp upgrade_tick(state, owner, target) do
+    behind = check_in_behind(state, target) || waiting_tick(state)
+    held = if is_list(state.paused), do: state.paused
+    state = resume(state)
+    outcome = if held, do: :lifted_hold, else: {:queued, behind}
+
+    {:ok, event} =
+      Timeline.record(%{
+        channel_id: state.channel.id,
+        agent_id: owner.id,
+        event_type: "check_in_requested",
+        ref_id: state.channel.id,
+        payload: %{
+          "by" => "user",
+          "outcome" => outcome |> check_in_outcome() |> Atom.to_string(),
+          "behind" => if(match?({:queued, _}, outcome), do: Atom.to_string(behind))
+        }
+      })
+
+    upgrade = fn wake ->
+      if cadence_tick?(wake) do
+        wake
+        |> Map.put(:user_requested?, true)
+        |> Map.put(:check_in, %{
+          event_id: event.id,
+          since: wake.check_in.since,
+          held: held_summary(held || []),
+          by: :user
+        })
+        |> then(
+          &if(Map.get(&1, :trigger) == "check_in_scheduled",
+            do: Map.put(&1, :trigger, "check_in"),
+            else: &1
+          )
+        )
+      else
+        wake
+      end
+    end
+
+    state = %{
+      state
+      | waiting: Enum.map(state.waiting, fn {t, wake} -> {t, upgrade.(wake)} end),
+        queues: Map.new(state.queues, fn {sid, q} -> {sid, Enum.map(q, upgrade)} end)
+    }
+
+    {:reply, {:ok, outcome}, state}
+  end
+
+  # A held wake never carries a scheduled check-in (a press answers
+  # already_pending before it lifts a hold, so a held one would block it): a
+  # tick alone is dropped, and one merged into another wake leaves it. The
+  # next tick skips while held, and the first after Continue runs.
+  defp unhold_tick(wake) do
+    cond do
+      not cadence_tick?(wake) -> wake
+      Map.get(wake, :trigger) == "check_in_scheduled" -> nil
+      true -> Map.delete(wake, :check_in)
+    end
+  end
+
+  # Nothing new since the last check-in: no event from anyone but the owner
+  # (its own posts and pokes don't count), the same roll call, and no stuck
+  # agent left unreported. A cadence never checked before runs.
+  defp tick_unchanged?(state, owner) do
+    case Canopy.CheckIn.Cadence.check_state(state.channel.id) do
+      %{"seen_event_id" => seen, "roll_call" => stored} = cs when is_binary(seen) ->
+        roll =
+          Canopy.CheckIn.RollCall.build(
+            state.channel.id,
+            live_states(state),
+            DateTime.utc_now(),
+            cs["stuck_reported"]
+          )
+
+        reported = Map.keys(cs["stuck_reported"] || %{})
+
+        not Canopy.CheckIn.activity_since?(state.channel.id, seen, owner.id) and
+          Canopy.CheckIn.RollCall.fingerprint(roll) == stored and
+          Enum.all?(Canopy.CheckIn.RollCall.stuck_ids(roll), &(&1 in reported))
+
+      _ ->
+        false
+    end
+  end
+
+  # What each agent is doing now, as only this server knows it, for the roll
+  # call (an agent left out is quiet).
+  defp live_states(state) do
+    held = for {t, _w} <- state.paused || [], into: %{}, do: {target_agent_id(t), :held}
+
+    deferred =
+      for {_poster, entries} <- state.deferred,
+          {t, _w, _m} <- entries,
+          into: %{},
+          do: {target_agent_id(t), :queued}
+
+    waiting = for {t, _w} <- state.waiting, into: %{}, do: {target_agent_id(t), :queued}
+
+    turns =
+      for {_sid, turn} <- state.turns,
+          into: %{},
+          do: {turn.agent_id, if(awaiting?(turn), do: :waiting_on_card, else: :running)}
+
+    held |> Map.merge(deferred) |> Map.merge(waiting) |> Map.merge(turns)
+  end
+
+  # A check-in turn ended: what it saw is stored on the channel's cadence for
+  # the next tick. The roll call is built again now (the owner's pokes are in),
+  # and an agent is marked reported only if it was stuck in the roll call the
+  # prompt was built from, read before it is overwritten.
+  defp note_check_in_end(state) do
+    with %{} = cs <- Canopy.CheckIn.Cadence.check_state(state.channel.id) do
+      now = DateTime.utc_now()
+      prompt_stuck = for [id, "stuck"] <- cs["roll_call"] || [], do: id
+
+      roll =
+        Canopy.CheckIn.RollCall.build(
+          state.channel.id,
+          live_states(state),
+          now,
+          cs["stuck_reported"]
+        )
+
+      Canopy.CheckIn.Cadence.note_checked(state.channel.id, %{
+        "roll_call" => Canopy.CheckIn.RollCall.fingerprint(roll),
+        "stuck_reported" =>
+          Canopy.CheckIn.RollCall.reported_after(
+            cs["stuck_reported"],
+            prompt_stuck,
+            Canopy.CheckIn.RollCall.stuck_ids(roll),
+            now
+          )
+      })
+    end
+  rescue
+    e -> Logger.error("check-in turn note failed: #{Exception.message(e)}")
+  end
 
   # The wakes a check-in dropped by lifting a hold, for its snapshot: who,
   # and what each was (texts are not needed).
@@ -1349,9 +1587,11 @@ defmodule Canopy.Runtime.ChannelServer do
   defp wake_within_budget(state, target, text, opts \\ [])
 
   defp wake_within_budget(%{paused: held} = state, target, text, opts) when is_list(held) do
-    if charged?(state, text) or user_requested?(text),
-      do: wake_unheld(state, target, text, opts),
-      else: %{state | paused: put_once(held, target, text)}
+    cond do
+      charged?(state, text) or user_requested?(text) -> wake_unheld(state, target, text, opts)
+      wake = unhold_tick(text) -> %{state | paused: put_once(held, target, wake)}
+      true -> state
+    end
   end
 
   defp wake_within_budget(state, target, text, opts), do: wake_unheld(state, target, text, opts)
@@ -1729,6 +1969,15 @@ defmodule Canopy.Runtime.ChannelServer do
     |> Map.put(:thread_id, thread_id)
     |> scope_merged(thread_id, sources)
     |> put_check_in(old, new)
+    |> put_counted(old, new)
+  end
+
+  # counted only if both were: a counted tick merged into a delegation report
+  # does not make the report free
+  defp put_counted(merged, old, new) do
+    if counted?(old) and counted?(new),
+      do: Map.put(merged, :counted?, true),
+      else: Map.delete(merged, :counted?)
   end
 
   # A check-in merged with another wake: the merged turn is the check-in (its
@@ -1742,6 +1991,19 @@ defmodule Canopy.Runtime.ChannelServer do
         check_in -> Map.put(merged, :check_in, check_in)
       end
 
+    # a scheduled check-in merged into another wake keeps that wake's trigger
+    merged =
+      case {Map.get(old, :trigger), Map.get(new, :trigger)} do
+        {"check_in_scheduled", other} when other != "check_in_scheduled" ->
+          Map.put(merged, :trigger, other)
+
+        {other, "check_in_scheduled"} when other != "check_in_scheduled" ->
+          Map.put(merged, :trigger, other)
+
+        _ ->
+          merged
+      end
+
     if user_requested?(old) or user_requested?(new),
       do: Map.put(merged, :user_requested?, true),
       else: Map.delete(merged, :user_requested?)
@@ -1750,7 +2012,11 @@ defmodule Canopy.Runtime.ChannelServer do
   # a decision wake carries its ask in its text, so none is lost in a merge
   defp keeps_text?(wake),
     do:
-      Map.get(wake, :trigger) in ["assistant", "check_in" | @automation_triggers] or
+      Map.get(wake, :trigger) in [
+        "assistant",
+        "check_in",
+        "check_in_scheduled" | @automation_triggers
+      ] or
         escalation?(wake)
 
   defp pa_refs(wake), do: Map.get(wake, :pa_refs, [])
@@ -1844,6 +2110,11 @@ defmodule Canopy.Runtime.ChannelServer do
   defp target_agent_id({:root, agent_id}), do: agent_id
 
   defp pause(state, limit, held) do
+    held =
+      held
+      |> Enum.map(fn {t, w} -> {t, unhold_tick(w)} end)
+      |> Enum.reject(fn {_t, w} -> is_nil(w) end)
+
     {:ok, _} =
       Messages.post_user_note(
         state.channel.id,
@@ -2601,19 +2872,38 @@ defmodule Canopy.Runtime.ChannelServer do
     now = System.monotonic_time(:millisecond)
     working = for {_sid, t} <- state.turns, do: {t.agent_id, div(now - t.started_at, 1000)}
 
+    by = Map.get(check_in, :by, :user)
+    every = Map.get(check_in, :every)
+
     snapshot =
       try do
-        state.channel.id
-        |> Canopy.CheckIn.Snapshot.build(
-          since: check_in.since,
-          working: working,
-          held: Map.get(check_in, :held, [])
-        )
-        |> Prompts.check_in()
+        cs = Canopy.CheckIn.Cadence.check_state(state.channel.id)
+
+        snapshot =
+          Canopy.CheckIn.Snapshot.build(state.channel.id,
+            since: check_in.since,
+            working: working,
+            held: Map.get(check_in, :held, []),
+            live: live_states(state),
+            stuck_reported: cs && cs["stuck_reported"],
+            by: by,
+            every: every
+          )
+
+        # what this check-in saw, for the next tick (read above, before this)
+        if cs do
+          Canopy.CheckIn.Cadence.note_checked(state.channel.id, %{
+            "seen_event_id" => Canopy.CheckIn.last_event_id(state.channel.id),
+            "roll_call" => Canopy.CheckIn.RollCall.fingerprint(snapshot.roll_call)
+          })
+        end
+
+        Prompts.check_in(snapshot)
       rescue
         e ->
           Logger.error("check-in snapshot failed: #{Exception.message(e)}")
-          Prompts.check_in_unavailable()
+          forget_prompt_roll_call(state.channel.id)
+          Prompts.check_in_unavailable(by, every)
       end
 
     case String.trim_leading(text) do
@@ -2623,6 +2913,15 @@ defmodule Canopy.Runtime.ChannelServer do
   end
 
   defp check_in_text(_state, _wake, text), do: text
+
+  # A prompt with no roll call reported nobody: its turn end must not read
+  # the previous turn's roll call as this prompt's.
+  defp forget_prompt_roll_call(channel_id) do
+    if Canopy.CheckIn.Cadence.check_state(channel_id),
+      do: Canopy.CheckIn.Cadence.note_checked(channel_id, %{"roll_call" => []})
+  rescue
+    e -> Logger.error("check-in state not cleared: #{Exception.message(e)}")
+  end
 
   # Model routing: the profile the wake runs on. An agent with routing off
   # (the default) runs every wake on main, without a look at anything else.
@@ -2768,7 +3067,7 @@ defmodule Canopy.Runtime.ChannelServer do
     # a coordinator at work is playbook activity; the turn a stall nudge
     # starts is not, or every nudge would clear itself, and neither is a
     # check-in (a status that only says "moving" must not hide a stall)
-    if trigger not in ["playbook_nudge", "check_in"],
+    if trigger not in ["playbook_nudge", "check_in", "check_in_scheduled"],
       do: Canopy.Playbooks.Runs.note_coordinator_turn(state.channel.id, agent_id)
 
     {:ok, _} = AgentSessions.set_status(session, "busy")
@@ -3765,6 +4064,9 @@ defmodule Canopy.Runtime.ChannelServer do
               "passed" => is_binary(turn.passed),
               "note" => turn.passed,
               "trigger" => turn.trigger,
+              # a check-in turn (a press or a tick, merged or not): its posts
+              # are the pokes the roll call counts
+              "check_in" => Map.get(turn, :check_in?, false),
               "thread_id" => thread_id,
               "attachments" => Map.get(turn, :attachments, 0),
               "steps" => turn.steps,
@@ -3809,6 +4111,9 @@ defmodule Canopy.Runtime.ChannelServer do
         # The final text is the reply only when the agent said nothing through
         # the tools; after a message_send it is a recap, kept on the card.
         if reply_id, do: post_reply(state, turn, who, reply_id)
+
+        # after the summary and the reply, so this turn's pokes are counted
+        if Map.get(turn, :check_in?, false), do: note_check_in_end(state)
 
         # Whatever the turn held is free now, however it ended; a waiter that
         # gets a lock is woken through {:lock_granted, _}, after this.

@@ -4,8 +4,10 @@
 // level, least collapsed first, at which the row fits; the "Channel header"
 // rules in app.css act on the tokens. The topic goes first, then labels
 // shorten, then the spend button goes (Details has it), and Stop drops its
-// label. Check in only loses its label, and hides only as the very last
-// level (Details, which squeezes the row, has its twin in the Owner row).
+// label. Check in only loses its label (a cadence's "15m" stays by the
+// icon), and its group, with the cadence caret, hides only as the very last
+// level (Details, which squeezes the row, has the twins: the Owner row and
+// Automation's check-in row).
 // From then on the channel name may truncate to NAME_MIN;
 // on a phone, or beside Details on a small laptop, the lock chips keep only
 // their icon and the agents button only its waiting count (it goes when
@@ -21,7 +23,8 @@ const STEPS = [
   "stop-icon",    // Stop drops its label; the name may truncate from here
   "chip-label",   // lock chips show their icon only; the divider goes
   "agents-count", // the agents button keeps only "1 waiting", or goes
-  "check-in",     // last resort, when nothing else is left to fold: Check in hides (Details and ⌘K have it)
+  "check-in",     // last resort, when nothing else is left to fold: the Check in group (button and
+                  // cadence caret) hides; Details has both twins (Owner and Automation), ⌘K too
 ]
 const LEVELS = STEPS.map((_, i) => STEPS.slice(0, i).join(" ")).concat([STEPS.join(" ")])
 
